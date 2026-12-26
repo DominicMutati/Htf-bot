@@ -24,7 +24,8 @@ balance = 453  # same as Enzo video start
 
 while True:
     try:
-        price = yf.Ticker(SYMBOL).fast_info['lastPrice']
+      df = yf.download(SYMBOL, period="1d", interval="1m", progress=False)
+price = float(df['Close'].iloc[-1])
         ticks.append(price)
         if len(ticks) > 4: ticks.pop(0)
         print(f"Tick: {price:.2f} | Ticks: {ticks}", flush=True)
