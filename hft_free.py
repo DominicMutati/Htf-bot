@@ -1,16 +1,13 @@
 import time, os, threading, requests
 from flask import Flask
-
 app = Flask(__name__)
 @app.route('/')
 def home():
     return "BOT IS RUNNING"
 threading.Thread(target=lambda: app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000))), daemon=True).start()
-
 SYMBOL = "BTC-USD"
 LOT = 0.08
 print(f"HFT FREE TEST - Symbol: {SYMBOL} Lot: {LOT} - REAL profit = move x LOT", flush=True)
-
 ticks = []
 open_price = None
 open_time = 0
@@ -19,7 +16,6 @@ losses = 0
 total_profit = 0
 balance = 453
 open_trades = 0
-
 while True:
     try:
         r = requests.get("https://api.coinbase.com/v2/prices/BTC-USD/spot", timeout=5)
