@@ -152,7 +152,7 @@ while True:
             if last_price!=0:
                 dt_ms=now_ms-last_time; move=p-last_price
                 book_sig,book_pct=get_book(65)
-                if dt_ms<80 and abs(move)>=1.5 and book_sig and ((move>0 and book_sig=="BUY") or (move<0 and book_sig=="SELL")):
+                if dt_ms<1000 and abs(move)>=2.0 and book_sig and ((move>0 and book_sig=="BUY") or (move<0 and book_sig=="SELL")):
                     signal=book_sig; mode_used="TRENDING"
             if not signal:
                 sw_sig,sw_pct=get_book(75)
