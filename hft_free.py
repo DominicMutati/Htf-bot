@@ -7,10 +7,10 @@ def home():
     return "BOT IS RUNNING"
 threading.Thread(target=lambda: app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000))), daemon=True).start()
 
-SYMBOL = "BTC-USD"
+SYMBOL = "BTC-USDT"
 LOT = 0.08
 MAX_TRADES = 3
-print(f"HFT - MAX 3 - OLD MODEL INVERTED ONLY", flush=True)
+print(f"HFT - MAX 3 - INVERTED ONLY - BINANCE", flush=True)
 
 ticks = []
 trades = []
@@ -19,15 +19,22 @@ losses = 0
 total_profit = 0
 balance = 453
 
+def get_price():
+    try:
+        r = requests.get("https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT", timeout=5)
+        return float(r.json()['price'])
+    except:
+        r = requests.get("https://api.coinbase.com/v2/prices/BTC-USD/spot", timeout=5)
+        return float(r.json()['data']['amount'])
+
 while True:
     try:
-        r = requests.get("https://api.coinbase.com/v2/prices/BTC-USD/spot", timeout=5)
-        price = float(r.json()['data']['amount'])
+        price = get_price()
         ticks.append(price)
         if len(ticks) > 3:
             ticks.pop(0)
 
-        # OLD MODEL - ONLY INVERTED
+        # SAME OLD MODEL - ONLY INVERTED
         if len(trades) < MAX_TRADES and len(ticks) == 3 and ticks[1] != ticks[2]:
             # INVERTED: up = SELL, down = BUY
             new_type = "SELL" if ticks[1] < ticks[2] else "BUY"
