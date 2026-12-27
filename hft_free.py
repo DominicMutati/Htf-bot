@@ -1,4 +1,4 @@
-import time, threading, requests
+import time, threading, requests, os
 from flask import Flask, jsonify, request
 from collections import deque
 
@@ -52,7 +52,9 @@ def get_book(threshold):
         return None, pct
     except:
         return None, 50
-
+@app.route('/')
+def home():
+    return "HFT BOT LIVE - Use /status"
 @app.route('/status')
 def status():
     return jsonify({
@@ -90,7 +92,8 @@ def set_cfg():
         CONFIG["pip"] = float(request.args["pip"])
     return jsonify(CONFIG)
 
-threading.Thread(target=lambda: app.run(host="0.0.0.0", port=10000), daemon=True).start()
+PORT = int(os.environ.get("PORT", 10000))
+threading.Thread(target=lambda: app.run(host="0.0.0.0", port=PORT), daemon=True).start()
 print("HFT BOT STARTED - MICRO + ORDERBOOK - TRENDING + SIDEWAYS - DEMO", flush=True)
 
 while True:
