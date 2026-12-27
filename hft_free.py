@@ -1,17 +1,35 @@
 import time, os, threading, requests
-from flask import Flask, jsonify, Response
+from flask import Flask, jsonify, Response, request
 
 app = Flask(__name__)
 running = False
 ticks = []
+history = []
 trades = []
 wins = 0
 losses = 0
 total_profit = 0
-balance = 457.19  # continuing from your last profit $457.19
+balance = 457.19
 current_price = 0
-current_mode = "INVERTED"
-fast_until = 0
+current_mode = "OBSERVING..."
+mode_reason = "Watching market first 30s..."
+start_time = time.time()
+SYMBOL = "BTCUSDT"
+
+YAHOO_MAP = {
+    "XAUUSD": "GC=F",
+    "EURUSD": "EURUSD=X",
+    "GBPUSD": "GBPUSD=X",
+    "USDJPY": "USDJPY=X",
+    "US30": "^DJI",
+    "NAS100": "^IXIC",
+    "SPX500": "^GSPC",
+    "XAGUSD": "SI=F",
+    "USOIL": "CL=F",
+}
+MULT = {"XAUUSD": 8, "XAGUSD": 40, "EURUSD": 8000, "GBPUSD": 8000, "USDJPY": 8000, "US30": 0.08, "NAS100": 0.08, "SPX500": 0.08, "USOIL": 8}
+def get_mult(sym):
+    return MULT.get(sym, 0.08)
 
 MANIFEST = """{"name":"JUST VIPER","short_name":"JUST VIPER","start_url":"/","display":"standalone","background_color":"#111111","theme_color":"#000000","icons":[{"src":"https://cdn-icons-png.flaticon.com/512/4712/4712107.png","sizes":"512x512","type":"image/png"}]}"""
 
@@ -23,32 +41,83 @@ def manifest():
 def home():
     return """
     <html><head><title>JUST VIPER</title><meta name="viewport" content="width=device-width, initial-scale=1">
-    <link rel="manifest" href="/manifest.json">
-    <meta name="theme-color" content="#000000">
+    <link rel="manifest" href="/manifest.json"><meta name="theme-color" content="#000000">
     <style>
-    body{background:#0a0f0a;color:white;font-family:Arial;text-align:center;padding:20px}
-    .card{background:#1a2a1a;border-radius:15px;padding:20px;margin:10px;border:1px solid #00c853}
-    button{width:90%;padding:20px;font-size:22px;border:none;border-radius:15px;margin:10px;color:white;font-weight:bold}
-    .run{background:#00c853}.stop{background:#d50000}
+    body{background:#0a0f0a;color:white;font-family:Arial;text-align:center;padding:10px;margin:0}
+    .card{background:#1a2a1a;border-radius:12px;padding:12px;margin:8px;border:1px solid #00c853}
+    button{width:44%;padding:15px;font-size:18px;border:none;border-radius:12px;margin:5px;color:white;font-weight:bold}
+    .run{background:#00c853}.stop{background:#d50000}.change{background:#2962ff;width:90%}
+    select{width:90%;padding:12px;font-size:18px;border-radius:10px;background:#222;color:white;border:1px solid #00c853}
+    canvas{background:#000;border-radius:12px;width:100%;height:140px}
+    .trade{padding:8px;margin:5px;border-radius:8px;background:#222;text-align:left;font-size:14px}
+    .buy{border-left:5px solid #00c853}.sell{border-left:5px solid #ff1744}
     </style></head>
     <body>
-    <h1>🐍 JUST VIPER</h1>
-    <div class="card"><h2 id="status">Loading...</h2><h2 id="price">Price: ---</h2><h2 id="mode">Mode: INVERTED</h2></div>
-    <div class="card"><h2 id="stats">Wins: 0 | Losses: 0</h2><h2 id="bal">Balance: $457.19</h2><h2 id="open">Open: 0/3</h2></div>
-    <button class="run" onclick="fetch('/start').then(()=>update())">▶ RUN VIPER</button>
-    <button class="stop" onclick="fetch('/stop').then(()=>update())">■ STOP VIPER</button>
-    <p>Slow = INVERTED | Fast Candle = NORMAL</p>
+    <h2 style="margin:5px">🐍 JUST VIPER</h2>
+    <div class="card">
+      <h3 style="margin:2px">Change Symbol</h3>
+      <select id="sym">
+        <optgroup label="🥇 GOLD & FOREX">
+          <option value="XAUUSD">XAUUSD - Gold</option>
+          <option value="EURUSD">EURUSD - Euro/Dollar</option>
+          <option value="GBPUSD">GBPUSD - Pound/Dollar</option>
+          <option value="USDJPY">USDJPY - Dollar/Yen</option>
+          <option value="XAGUSD">XAGUSD - Silver</option>
+          <option value="USOIL">USOIL - Oil</option>
+        </optgroup>
+        <optgroup label="📈 INDICES">
+          <option value="US30">US30 - Dow Jones</option>
+          <option value="NAS100">NAS100 - Nasdaq</option>
+          <option value="SPX500">SPX500 - S&P 500</option>
+        </optgroup>
+        <optgroup label="₿ CRYPTO">
+          <option value="BTCUSDT">BTC - Bitcoin</option>
+          <option value="ETHUSDT">ETH - Ethereum</option>
+          <option value="SOLUSDT">SOL - Solana</option>
+          <option value="BNBUSDT">BNB - BNB</option>
+          <option value="XRPUSDT">XRP - Ripple</option>
+          <option value="DOGEUSDT">DOGE - Dogecoin</option>
+        </optgroup>
+      </select><br><br>
+      <button class="change" onclick="changeSym()">🔄 CHANGE SYMBOL</button>
+      <p id="symNow" style="font-size:14px;color:#aaa">Current: BTCUSDT</p>
+    </div>
+    <div class="card"><h3 id="status" style="margin:2px">Loading...</h3><h3 id="price" style="margin:2px">Price: ---</h3><p id="mode" style="margin:2px">Mode: OBSERVING...</p><p id="lock" style="margin:2px;font-size:13px;color:#ffeb3b"></p><p id="reason" style="margin:2px;font-size:12px;color:#aaa"></p></div>
+    <div class="card"><h3 id="stats" style="margin:2px">Wins: 0 | Losses: 0</h3><h3 id="bal" style="margin:2px">Balance: $457.19</h3></div>
+    <div class="card"><h3 style="margin:2px">📈 LIVE CHART - Green=BUY Red=SELL</h3><canvas id="chart" width="340" height="140"></canvas></div>
+    <div class="card"><h3 style="margin:2px">🔥 RUNNING TRADES</h3><div id="trades">No open trades</div></div>
+    <button class="run" onclick="fetch('/start')">▶ RUN</button><button class="stop" onclick="fetch('/stop')">■ STOP</button>
     <script>
+    async function changeSym(){
+      let s = document.getElementById('sym').value;
+      await fetch('/set_symbol?symbol='+s);
+      alert('Changed to '+s);
+    }
     async function update(){
       let r = await fetch('/status'); let d = await r.json();
       document.getElementById('status').innerText = d.running ? '🟢 RUNNING' : '🔴 STOPPED';
-      document.getElementById('price').innerText = 'Price: $' + d.price;
+      document.getElementById('price').innerText = 'Price: $' + d.price + ' ('+d.symbol+')';
+      document.getElementById('symNow').innerText = 'Current: '+d.symbol;
       document.getElementById('mode').innerText = 'Mode: ' + d.mode;
+      document.getElementById('lock').innerText = d.locked ? '🔒 Mode Locked - Trades Open' : '🔓 Mode Free - Checking every 1s';
+      document.getElementById('reason').innerText = d.reason;
       document.getElementById('stats').innerText = 'Wins: '+d.wins+' | Losses: '+d.losses+' | Total: $'+d.total;
       document.getElementById('bal').innerText = 'Balance: $'+d.balance;
-      document.getElementById('open').innerText = 'Open: '+d.open+'/3';
+      let th = document.getElementById('trades');
+      if(d.trades.length==0) th.innerHTML='No open trades';
+      else th.innerHTML = d.trades.map(t=>{
+        let col = t.profit>=0?'#00c853':'#ff1744';
+        return `<div class="trade ${t.type.toLowerCase()}"><b>${t.type}</b> ${d.symbol} @ $${t.entry} | Now $${d.price} | <b style="color:${col}">${t.profit>=0?'+':''}$${t.profit}</b> | ${t.left}s left</div>`;
+      }).join('');
+      let c = document.getElementById('chart'); let ctx = c.getContext('2d');
+      ctx.clearRect(0,0,c.width,c.height);
+      let h = d.history; if(h.length<2) return;
+      let mn = Math.min(...h), mx = Math.max(...h); if(mx==mn) mx=mn+1;
+      ctx.strokeStyle='#fff'; ctx.lineWidth=2; ctx.beginPath();
+      h.forEach((p,i)=>{ let x=i/(h.length-1)*c.width; let y=c.height - (p-mn)/(mx-mn)*(c.height-20) -10; if(i==0) ctx.moveTo(x,y); else ctx.lineTo(x,y); });
+      ctx.stroke();
     }
-    setInterval(update, 2000); update();
+    setInterval(update, 1000); update();
     </script></body></html>
     """
 
@@ -57,69 +126,104 @@ def start():
     global running
     running = True
     return "started"
-
 @app.route('/stop')
 def stop():
     global running
     running = False
     return "stopped"
-
+@app.route('/set_symbol')
+def set_symbol():
+    global SYMBOL, ticks, history, trades, current_mode, start_time, mode_reason
+    new = request.args.get('symbol', 'BTCUSDT').upper()
+    SYMBOL = new
+    ticks = []; history = []; trades = []
+    current_mode = "OBSERVING..."
+    mode_reason = f"Changed to {new} - Watching 30s..."
+    start_time = time.time()
+    print(f"=== SYMBOL CHANGED TO {SYMBOL} ===", flush=True)
+    return "changed"
 @app.route('/status')
 def status():
-    return jsonify({"running": running, "price": current_price, "mode": current_mode, "wins": wins, "losses": losses, "total": round(total_profit,2), "balance": round(balance,2), "open": len(trades)})
+    m = get_mult(SYMBOL)
+    live = []
+    for t in trades:
+        move = current_price - t["price"]
+        profit = round(move * m if t["type"]=="BUY" else -move * m, 2)
+        left = max(0, int(5 - (time.time()-t["time"])))
+        live.append({"type": t["type"], "entry": t["price"], "profit": profit, "left": left})
+    return jsonify({"running": running, "price": current_price, "symbol": SYMBOL, "mode": current_mode, "reason": mode_reason, "locked": len(trades)>0, "wins": wins, "losses": losses, "total": round(total_profit,2), "balance": round(balance,2), "open": len(trades), "history": history, "trades": live})
 
 threading.Thread(target=lambda: app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000))), daemon=True).start()
-
-SYMBOL = "BTC-USDT"
 LOT = 0.08
 MAX_TRADES = 3
-FAST_MOVE = 15.0
-print(f"JUST VIPER - INVERTED slow + NORMAL fast - BINANCE", flush=True)
+print(f"JUST VIPER FINAL - NO CONFLICT", flush=True)
 
 def get_price():
     try:
-        r = requests.get("https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT", timeout=5)
-        return float(r.json()['price'])
-    except:
-        r = requests.get("https://api.coinbase.com/v2/prices/BTC-USD/spot", timeout=5)
-        return float(r.json()['data']['amount'])
+        if SYMBOL in YAHOO_MAP:
+            y = YAHOO_MAP[SYMBOL]
+            r = requests.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{y}?interval=1m&range=1d", headers={"User-Agent":"Mozilla/5.0"}, timeout=5)
+            return float(r.json()['chart']['result'][0]['meta']['regularMarketPrice'])
+        else:
+            r = requests.get(f"https://api.binance.com/api/v3/ticker/price?symbol={SYMBOL}", timeout=5)
+            return float(r.json()['price'])
+    except Exception as e:
+        print(f"Price error {SYMBOL}: {e}", flush=True)
+        return current_price if current_price else 0
+
+def analyze_instant(hist):
+    if len(hist) < 10:
+        return current_mode, mode_reason
+    last10 = hist[-10:]
+    net = last10[-1] - last10[0]
+    total_move = sum(abs(last10[i+1]-last10[i]) for i in range(len(last10)-1))
+    if total_move == 0:
+        return "INVERTED", "Flat - Ranging"
+    trend_ratio = abs(net) / total_move
+    pct = abs(net)/last10[0]*100 if last10[0]!=0 else 0
+    if trend_ratio > 0.55 and pct > 0.05:
+        return "NORMAL", f"Trending INSTANT - Net {net:+.2f} ({pct:.3f}%) in 10s"
+    else:
+        return "INVERTED", f"Ranging INSTANT - Net {net:+.2f} in 10s - Zigzag"
 
 while True:
     try:
         price = get_price()
+        if price == 0:
+            time.sleep(1); continue
         current_price = price
-        ticks.append(price)
-        if len(ticks) > 3:
-            ticks.pop(0)
-
-        if len(ticks) == 3 and abs(ticks[2] - ticks[0]) > FAST_MOVE:
-            fast_until = time.time() + 30
-            print(f"!!! FAST CANDLE {ticks[0]:.2f} -> {ticks[2]:.2f} - VIPER SWITCH TO NORMAL for 30s", flush=True)
-
-        if time.time() < fast_until:
-            current_mode = "NORMAL"
+        ticks.append(price); history.append(price)
+        if len(ticks) > 3: ticks.pop(0)
+        if len(history) > 60: history.pop(0)
+        if time.time() - start_time < 30:
+            current_mode = "OBSERVING..."
+            mode_reason = f"Watching {SYMBOL}... {int(30-(time.time()-start_time))}s left"
         else:
-            current_mode = "INVERTED"
-
+            # NO CONFLICT: only check when NO open trades
+            if len(trades) == 0:
+                new_mode, new_reason = analyze_instant(history)
+                if new_mode != current_mode:
+                    print(f"=== INSTANT SWITCH: {current_mode} -> {new_mode} | {new_reason} ===", flush=True)
+                    current_mode = new_mode; mode_reason = new_reason
+        if running and current_mode != "OBSERVING..." and len(trades) < MAX_TRADES and len(ticks) == 3 and ticks[1] != ticks[2]:
+            if current_mode == "INVERTED":
+                new_type = "SELL" if ticks[1] < ticks[2] else "BUY"
+            else:
+                new_type = "BUY" if ticks[1] < ticks[2] else "SELL"
+            # NO CONFLICT: all open trades same direction
+            if len(trades) == 0 or trades[0]["type"] == new_type:
+                trades.append({"price": price, "time": time.time(), "type": new_type})
+                print(f">>> {current_mode} {new_type} {SYMBOL} @ {price:.2f} | {mode_reason}", flush=True)
         if running:
-            if len(trades) < MAX_TRADES and len(ticks) == 3 and ticks[1] != ticks[2]:
-                if current_mode == "INVERTED":
-                    new_type = "SELL" if ticks[1] < ticks[2] else "BUY"
-                else:
-                    new_type = "BUY" if ticks[1] < ticks[2] else "SELL"
-                if len(trades) == 0 or trades[0]["type"] == new_type:
-                    trades.append({"price": price, "time": time.time(), "type": new_type})
-                    print(f">>> {current_mode} {new_type} {SYMBOL} {LOT} @ {price:.2f} | Open Trades: {len(trades)}/{MAX_TRADES}", flush=True)
-
+            m = get_mult(SYMBOL)
             still_open = []
             for t in trades:
                 if time.time() - t["time"] > 5:
                     move = price - t["price"]
-                    profit = move * LOT if t["type"] == "BUY" else -move * LOT
+                    profit = move * m if t["type"] == "BUY" else -move * m
                     if profit > 0: wins += 1
                     else: losses += 1
-                    total_profit += profit
-                    balance += profit
+                    total_profit += profit; balance += profit
                     print(f"<<< CLOSE {t['type']} {'WIN' if profit>0 else 'LOSS'} {profit:+.2f} | Wins: {wins} Losses: {losses} | TOTAL: {total_profit:+.2f} | BALANCE: ${balance:.2f}", flush=True)
                 else:
                     still_open.append(t)
