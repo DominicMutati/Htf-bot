@@ -1,21 +1,24 @@
 import time, os, threading, requests
 from flask import Flask
+
 app = Flask(__name__)
 @app.route('/')
 def home():
     return "BOT IS RUNNING"
 threading.Thread(target=lambda: app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000))), daemon=True).start()
+
 SYMBOL = "BTC-USD"
 LOT = 0.08
-print(f"HFT FREE TEST - Symbol: {SYMBOL} Lot: {LOT} - REAL profit = move x LOT", flush=True)
+MAX_TRADES = 3
+print(f"HFT - MAX OPEN TRADES: {MAX_TRADES} - Faster Mode", flush=True)
+
 ticks = []
-open_price = None
-open_time = 0
+trades = []  # each trade = {price, time, type}
 wins = 0
 losses = 0
 total_profit = 0
 balance = 453
-open_trades = 0
+
 while True:
     try:
         r = requests.get("https://api.coinbase.com/v2/prices/BTC-USD/spot", timeout=5)
@@ -23,34 +26,37 @@ while True:
         ticks.append(price)
         if len(ticks) > 3:
             ticks.pop(0)
-        print(f"Tick: {price:.2f} | Open Trades: {open_trades} | Ticks: {ticks}", flush=True)
-        if open_price is None and len(ticks) == 3 and ticks[1] != ticks[2]:
+
+        # OPEN - only if less than 3 open, and price actually moved
+        if len(trades) < MAX_TRADES and len(ticks) == 3 and ticks[1] != ticks[2]:
             if ticks[1] < ticks[2]:
-                open_price = price
-                open_time = time.time()
-                open_trades = 1
-                print(f">>> BUY {SYMBOL} {LOT} @ {price:.2f} - Opened | Open Trades: {open_trades}", flush=True)
-            elif ticks[1] > ticks[2]:
-                open_price = price
-                open_time = time.time()
-                open_trades = 1
-                print(f">>> SELL {SYMBOL} {LOT} @ {price:.2f} - Opened | Open Trades: {open_trades}", flush=True)
-        if open_price is not None:
-            if (time.time() - open_time > 5):
-                profit = abs(price - open_price) * LOT
-                if price > open_price:
+                trades.append({"price": price, "time": time.time(), "type": "BUY"})
+                print(f">>> BUY {SYMBOL} {LOT} @ {price:.2f} | Open Trades: {len(trades)}/{MAX_TRADES}", flush=True)
+            else:
+                trades.append({"price": price, "time": time.time(), "type": "SELL"})
+                print(f">>> SELL {SYMBOL} {LOT} @ {price:.2f} | Open Trades: {len(trades)}/{MAX_TRADES}", flush=True)
+
+        # CLOSE - check every trade, close after 5 sec
+        still_open = []
+        for t in trades:
+            if time.time() - t["time"] > 5:
+                move = price - t["price"]
+                if t["type"] == "BUY":
+                    profit = move * LOT
+                else:
+                    profit = -move * LOT
+                if profit > 0:
                     wins += 1
-                    total_profit += profit
-                    balance += profit
-                    print(f"<<< CLOSE WIN +${profit:.2f} | Wins: {wins} Losses: {losses} | TOTAL: +${total_profit:.2f} | BALANCE: ${balance:.2f} | Open Trades: 0", flush=True)
                 else:
                     losses += 1
-                    total_profit -= profit
-                    balance -= profit
-                    print(f"<<< CLOSE LOSS -${profit:.2f} | Wins: {wins} Losses: {losses} | TOTAL: ${total_profit:.2f} | BALANCE: ${balance:.2f} | Open Trades: 0", flush=True)
-                open_price = None
-                open_trades = 0
-                ticks = []
+                total_profit += profit
+                balance += profit
+                print(f"<<< CLOSE {t['type']} {'WIN' if profit>0 else 'LOSS'} {profit:+.2f} | Wins: {wins} Losses: {losses} | TOTAL: {total_profit:+.2f} | BALANCE: ${balance:.2f} | Open Trades: {len(trades)-1}/{MAX_TRADES}", flush=True)
+            else:
+                still_open.append(t)
+        trades = still_open
+
+        print(f"Tick: {price:.2f} | Open Trades: {len(trades)}/{MAX_TRADES} | Ticks: {ticks}", flush=True)
         time.sleep(1)
     except Exception as e:
         print(f"Retry... {e}", flush=True)
