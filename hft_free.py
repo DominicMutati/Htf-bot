@@ -10,13 +10,13 @@ trades=[]; history=deque(maxlen=100); price=0; last_price=0; last_time=0
 
 def get_price():
     try:
-        r=requests.get("https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT",timeout=1)
+       r=requests.get("https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT",timeout=1)
         return float(r.json()['price'])
     except: return 0
 
 def get_book(threshold):
     try:
-        r=requests.get("https://api.binance.com/api/v3/depth?symbol=BTCUSDT&limit=20",timeout=1)
+       r=requests.get("https://data-api.binance.vision/api/v3/depth?symbol=BTCUSDT&limit=20",timeout=1)
         d=r.json()
         bids=sum(float(b[1]) for b in d['bids']); asks=sum(float(a[1]) for a in d['asks'])
         tot=bids+asks
