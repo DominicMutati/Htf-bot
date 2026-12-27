@@ -10,10 +10,10 @@ threading.Thread(target=lambda: app.run(host="0.0.0.0", port=int(os.environ.get(
 SYMBOL = "BTC-USD"
 LOT = 0.08
 MAX_TRADES = 3
-print(f"HFT - MAX OPEN TRADES: {MAX_TRADES} - Faster Mode", flush=True)
+print(f"HFT - MAX 3 - SAME DIRECTION ONLY", flush=True)
 
 ticks = []
-trades = []  # each trade = {price, time, type}
+trades = []
 wins = 0
 losses = 0
 total_profit = 0
@@ -27,24 +27,20 @@ while True:
         if len(ticks) > 3:
             ticks.pop(0)
 
-        # OPEN - only if less than 3 open, and price actually moved
+        # OPEN - Max 3, SAME direction as first trade
         if len(trades) < MAX_TRADES and len(ticks) == 3 and ticks[1] != ticks[2]:
-            if ticks[1] < ticks[2]:
-                trades.append({"price": price, "time": time.time(), "type": "BUY"})
-                print(f">>> BUY {SYMBOL} {LOT} @ {price:.2f} | Open Trades: {len(trades)}/{MAX_TRADES}", flush=True)
-            else:
-                trades.append({"price": price, "time": time.time(), "type": "SELL"})
-                print(f">>> SELL {SYMBOL} {LOT} @ {price:.2f} | Open Trades: {len(trades)}/{MAX_TRADES}", flush=True)
+            new_type = "BUY" if ticks[1] < ticks[2] else "SELL"
+            # FIX: if trades already open, only allow same direction
+            if len(trades) == 0 or trades[0]["type"] == new_type:
+                trades.append({"price": price, "time": time.time(), "type": new_type})
+                print(f">>> {new_type} {SYMBOL} {LOT} @ {price:.2f} | Open Trades: {len(trades)}/{MAX_TRADES} | Direction: {new_type}", flush=True)
 
-        # CLOSE - check every trade, close after 5 sec
+        # CLOSE after 5 sec
         still_open = []
         for t in trades:
             if time.time() - t["time"] > 5:
                 move = price - t["price"]
-                if t["type"] == "BUY":
-                    profit = move * LOT
-                else:
-                    profit = -move * LOT
+                profit = move * LOT if t["type"] == "BUY" else -move * LOT
                 if profit > 0:
                     wins += 1
                 else:
