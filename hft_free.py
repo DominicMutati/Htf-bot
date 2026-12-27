@@ -25,24 +25,24 @@ while True:
         r = requests.get("https://api.coinbase.com/v2/prices/BTC-USD/spot", timeout=5)
         price = float(r.json()['data']['amount'])
         ticks.append(price)
-        if len(ticks) > 4:
+        if len(ticks) > 3:
             ticks.pop(0)
         print(f"Tick: {price:.2f} | Open Trades: {open_trades} | Ticks: {ticks}", flush=True)
-        if open_price is None and len(ticks) == 4:
-            if ticks[1] < ticks[2] < ticks[3]:
-                open_price = price
-                open_time = time.time()
-                open_trades = 1
-                print(f">>> SELL {SYMBOL} {LOT} @ {price:.2f} - Opened | Open Trades: {open_trades}", flush=True)
-            elif ticks[1] > ticks[2] > ticks[3]:
+        if open_price is None and len(ticks) == 3:
+            if ticks[1] < ticks[2]:
                 open_price = price
                 open_time = time.time()
                 open_trades = 1
                 print(f">>> BUY {SYMBOL} {LOT} @ {price:.2f} - Opened | Open Trades: {open_trades}", flush=True)
+            elif ticks[1] > ticks[2]:
+                open_price = price
+                open_time = time.time()
+                open_trades = 1
+                print(f">>> SELL {SYMBOL} {LOT} @ {price:.2f} - Opened | Open Trades: {open_trades}", flush=True)
         if open_price is not None:
-            if (price < open_price and ticks[-2] < price) or (time.time() - open_time > 5):
+            if (time.time() - open_time > 5):
                 profit = abs(price - open_price) * 100
-                if price < open_price:
+                if price > open_price:
                     wins += 1
                     total_profit += profit
                     balance += profit
