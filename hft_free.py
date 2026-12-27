@@ -2,7 +2,7 @@ import time, threading, requests, os
 from flask import Flask, jsonify, request
 from collections import deque
 app = Flask(__name__)
-CONFIG = {"bot_name":"NEXUS AI","broker":"BINANCE","symbol":"BTCUSDT","running":False,"mode":"DEMO","lot":0.02,"max_lot":0.04,"max_open":3,"pip":1.0}
+CONFIG = {"bot_name":"NEXUS AI","broker":"BINANCE","symbol":"BTCUSDT","running":False,"mode":"DEMO","lot":0.04,"max_lot":100000,"max_open":3,"pip":1.0}
 balance=1000.0; wins=0; losses=0; total=0.0
 trades=[]; history=deque(maxlen=100); price=0; last_price=0; last_time=0
 def get_price():
@@ -43,17 +43,27 @@ def home():
     .stop{background:#ff3333;color:white}
     .lotbtn{background:#333;color:white;padding:10px 15px;width:28%;font-size:16px}
     .lotbtn.active{background:#00ff88;color:black}
+    input{padding:12px;font-size:18px;width:35%;border-radius:10px;border:none;text-align:center;background:#222;color:white}
+    label{font-size:14px;color:#aaa}
     </style></head><body>
     <h1>NEXUS AI</h1><div>BTCUSDT | MICRO + ORDER BOOK | DEMO</div>
     <div class="card"><div>PRICE</div><div class="price" id="price">---</div><div id="running">---</div></div>
     <div class="card"><div class="bal">Balance: $<span id="balance">1000</span></div>
-    <div>Profit: $<span id="total">0</span> | Wins: <span id="wins">0</span> | Losses: <span id="losses">0</span> | Open: <span id="open">0</span>/3</div>
+    <div>Profit: $<span id="total">0</span> | Wins: <span id="wins">0</span> | Losses: <span id="losses">0</span> | Open: <span id="open">0</span>/<span id="maxopen">3</span></div>
     <div id="trades" style="font-size:13px;margin-top:8px"></div></div>
-    <div class="card"><div>LOT SIZE</div><br>
-    <button class="lotbtn active" id="lot002" onclick="setLot(0.02)">0.02</button>
-    <button class="lotbtn" id="lot003" onclick="setLot(0.03)">0.03</button>
-    <button class="lotbtn" id="lot004" onclick="setLot(0.04)">0.04</button>
-    <div style="font-size:12px;margin-top:5px">Max Lot 0.04 | Max Open 3 | Total Trades Unlimited</div></div>
+    <div class="card"><div>SETTINGS - MANUAL</div><br>
+    <label>LOT SIZE - UNLIMITED</label><br>
+    <input id="lotInput" type="number" step="0.01" min="0.01" max="100000" value="0.04">
+    <button class="lotbtn active" style="width:30%" onclick="setLotManual()">SET LOT</button>
+    <br><br>
+    <label>MAX OPEN TRADES</label><br>
+    <input id="openInput" type="number" step="1" min="1" max="10" value="3">
+    <button class="lotbtn active" style="width:30%" onclick="setOpenManual()">SET OPEN</button>
+    <br><br>
+    <button class="lotbtn" onclick="setLotQuick(0.02)">0.02</button>
+    <button class="lotbtn" onclick="setLotQuick(0.03)">0.03</button>
+    <button class="lotbtn" onclick="setLotQuick(0.04)">0.04</button>
+    <div style="font-size:12px;margin-top:5px">Lot UNLIMITED - type any | Open 1 to 10 | Changes apply instantly</div></div>
     <button class="start" onclick="doAction('start')">START</button>
     <button class="stop" onclick="doAction('stop')">STOP</button>
     <div id="msg" style="margin-top:10px;color:#00ff88"></div>
@@ -68,6 +78,7 @@ def home():
         document.getElementById('wins').innerText=d.wins;
         document.getElementById('losses').innerText=d.losses;
         document.getElementById('open').innerText=d.open;
+        document.getElementById('maxopen').innerText=d.config.max_open;
         document.getElementById('running').innerText=d.running?'RUNNING':'STOPPED';
         document.getElementById('running').style.color=d.running?'#00ff88':'#ff3333';
         let t='';
@@ -81,10 +92,22 @@ def home():
       document.getElementById('msg').innerText=a=='start'?'NEXUS AI STARTED':'NEXUS AI STOPPED';
       setTimeout(refresh,500);
     }
-    async function setLot(l){
+    async function setLotManual(){
+      let l=parseFloat(document.getElementById('lotInput').value);
+      if(isNaN(l)||l<=0){alert('Lot must be more than 0');return;}
       await fetch('/set_config?lot='+l+'&v='+Date.now());
-      document.querySelectorAll('.lotbtn').forEach(b=>b.classList.remove('active'));
-      document.getElementById('lot'+String(l).replace('.','')).classList.add('active');
+      document.getElementById('msg').innerText='Lot set to '+l;
+    }
+    async function setOpenManual(){
+      let o=parseInt(document.getElementById('openInput').value);
+      if(isNaN(o)||o<1||o>10){alert('Open must be 1 to 10');return;}
+      await fetch('/set_config?max_open='+o+'&v='+Date.now());
+      document.getElementById('msg').innerText='Max Open set to '+o;
+      setTimeout(refresh,500);
+    }
+    async function setLotQuick(l){
+      document.getElementById('lotInput').value=l;
+      await fetch('/set_config?lot='+l+'&v='+Date.now());
       document.getElementById('msg').innerText='Lot set to '+l;
     }
     setInterval(refresh,2000); refresh();
@@ -109,6 +132,8 @@ def set_cfg():
             CONFIG["lot"]=new_lot
         else:
             return f"Lot too high, max is {CONFIG['max_lot']}"
+    if "max_open" in request.args:
+        CONFIG["max_open"]=int(request.args["max_open"])
     if "pip" in request.args:
         CONFIG["pip"]=float(request.args["pip"])
     return jsonify(CONFIG)
