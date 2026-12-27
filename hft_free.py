@@ -10,7 +10,7 @@ threading.Thread(target=lambda: app.run(host="0.0.0.0", port=int(os.environ.get(
 SYMBOL = "BTC-USD"
 LOT = 0.08
 MAX_TRADES = 3
-print(f"HFT - MAX 3 - SAME DIRECTION ONLY", flush=True)
+print(f"HFT - MAX 3 - INVERTED ENTRIES", flush=True)
 
 ticks = []
 trades = []
@@ -24,23 +24,30 @@ while True:
         r = requests.get("https://api.coinbase.com/v2/prices/BTC-USD/spot", timeout=5)
         price = float(r.json()['data']['amount'])
         ticks.append(price)
-        if len(ticks) > 3:
+        if len(ticks) > 4:
             ticks.pop(0)
 
-        # OPEN - Max 3, SAME direction as first trade
-        if len(trades) < MAX_TRADES and len(ticks) == 3 and ticks[1] != ticks[2]:
-            new_type = "BUY" if ticks[1] < ticks[2] else "SELL"
-            # FIX: if trades already open, only allow same direction
-            if len(trades) == 0 or trades[0]["type"] == new_type:
+        # INVERTED: Up trend = SELL, Down trend = BUY
+        if len(trades) < MAX_TRADES and len(ticks) == 4:
+            up = ticks[0] < ticks[1] < ticks[2] < ticks[3]
+            down = ticks[0] > ticks[1] > ticks[2] > ticks[3]
+            move = abs(ticks[3] - ticks[0])
+            new_type = None
+            if up and move > 1.0:
+                new_type = "SELL"  # INVERTED - was BUY
+            elif down and move > 1.0:
+                new_type = "BUY"   # INVERTED - was SELL
+
+            if new_type and (len(trades) == 0 or trades[0]["type"] == new_type):
                 trades.append({"price": price, "time": time.time(), "type": new_type})
-                print(f">>> {new_type} {SYMBOL} {LOT} @ {price:.2f} | Open Trades: {len(trades)}/{MAX_TRADES} | Direction: {new_type}", flush=True)
+                print(f">>> INVERTED {new_type} {SYMBOL} {LOT} @ {price:.2f} | Open Trades: {len(trades)}/{MAX_TRADES} | Direction: {new_type} | Move: {move:.2f}", flush=True)
 
         # CLOSE after 5 sec
         still_open = []
         for t in trades:
             if time.time() - t["time"] > 5:
-                move = price - t["price"]
-                profit = move * LOT if t["type"] == "BUY" else -move * LOT
+                move2 = price - t["price"]
+                profit = move2 * LOT if t["type"] == "BUY" else -move2 * LOT
                 if profit > 0:
                     wins += 1
                 else:
