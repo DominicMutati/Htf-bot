@@ -1,2 +1,2 @@
-flask
-requests
+pip install flask requests
+python hft_bot.py
