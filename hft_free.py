@@ -2,18 +2,71 @@ import time, threading, requests, os
 from flask import Flask, jsonify, request
 from collections import deque
 app = Flask(__name__)
-CONFIG = {"bot_name":"NEXUS AI","broker":"BINANCE","symbol":"BTCUSDT","running":False,"mode":"DEMO","lot":0.04,"max_lot":100000,"max_open":3,"pip":1.0}
-balance=1000.0; wins=0; losses=0; total=0.0
+
+SYMBOLS = {
+    "BTCUSDz": {"binance": "BTCUSDT", "label": "Bitcoin"},
+    "XAUUSDz": {"binance": "XAUUSDT", "label": "Gold"},
+    "EURUSDz": {"binance": "EURUSDT", "label": "Euro/USD"},
+    "GBPUSDz": {"binance": "GBPUSDT", "label": "GBP/USD"},
+    "US30z": {"binance": "US30", "label": "US30"},
+}
+
+CONFIG = {"bot_name":"NEXUS AI","broker":"EXNESS (KE)","account_type":"ZERO","account_mode":"DEMO","server":"Not Connected","login":"Not Connected","symbol":"BTCUSDz","running":False,"lot":0.04,"max_lot":100000,"max_open":3,"pip":1.0}
+balance=0.0; wins=0; losses=0; total=0.0
 trades=[]; history=deque(maxlen=100); price=0; last_price=0; last_time=0
+
+MT5 = None
+try:
+    import MetaTrader5 as MT5
+    if MT5.initialize():
+        info = MT5.account_info()
+        if info:
+            CONFIG["login"] = info.login
+            CONFIG["server"] = info.server
+            CONFIG["account_mode"] = "DEMO" if info.trade_mode == 0 else "REAL"
+            CONFIG["broker"] = "EXNESS (KE)"
+            balance = float(info.balance)
+            print(f"MT5 CONNECTED: {info.login} {info.server} {CONFIG['account_mode']} Bal={balance}", flush=True)
+except Exception as e:
+    print(f"MT5 not available: {e}", flush=True)
+    MT5 = None
+
+def get_live_balance():
+    global balance
+    if MT5:
+        try:
+            info = MT5.account_info()
+            if info:
+                CONFIG["login"] = info.login
+                CONFIG["server"] = info.server
+                CONFIG["account_mode"] = "DEMO" if info.trade_mode == 0 else "REAL"
+                balance = float(info.balance)
+                return balance
+        except: pass
+        return balance
+    return balance
+
 def get_price():
+    sym = CONFIG["symbol"]
+    if MT5:
+        try:
+            tick = MT5.symbol_info_tick(sym)
+            if tick and tick.ask > 0:
+                return float(tick.ask)
+        except: pass
     try:
-        r=requests.get("https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT",timeout=1)
+        bsym = SYMBOLS.get(sym, {}).get("binance", "BTCUSDT")
+        r=requests.get(f"https://data-api.binance.vision/api/v3/ticker/price?symbol={bsym}",timeout=1)
         return float(r.json()['price'])
     except:
         return 0
+
 def get_book(threshold):
+    if MT5:
+        return None,50
     try:
-        r=requests.get("https://data-api.binance.vision/api/v3/depth?symbol=BTCUSDT&limit=20",timeout=1)
+        bsym = SYMBOLS.get(CONFIG["symbol"], {}).get("binance", "BTCUSDT")
+        r=requests.get(f"https://data-api.binance.vision/api/v3/depth?symbol={bsym}&limit=20",timeout=1)
         d=r.json()
         bids=sum(float(b[1]) for b in d['bids']); asks=sum(float(a[1]) for a in d['asks'])
         tot=bids+asks
@@ -27,31 +80,36 @@ def get_book(threshold):
         return None,pct
     except:
         return None,50
+
 @app.route('/')
 def home():
-    return """
+    opts = "".join([f'<option value="{k}" {"selected" if k==CONFIG["symbol"] else ""}>{k} - {v["label"]}</option>' for k,v in SYMBOLS.items()])
+    return f"""
     <html><head><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>NEXUS AI</title>
     <style>
-    body{background:#0a0a12;color:white;font-family:Arial;text-align:center;padding:15px}
-    .card{background:#1a1a2e;border-radius:15px;padding:15px;margin:10px 0}
-    h1{color:#00ff88;font-size:28px;margin:5px}
-    .price{font-size:32px;font-weight:bold;color:#00ff88}
-    .bal{font-size:22px}
-    button{padding:15px 30px;font-size:18px;border:none;border-radius:10px;margin:5px;cursor:pointer;font-weight:bold;width:45%}
-    .start{background:#00ff88;color:black}
-    .stop{background:#ff3333;color:white}
-    .lotbtn{background:#333;color:white;padding:10px 15px;width:28%;font-size:16px}
-    .lotbtn.active{background:#00ff88;color:black}
-    input{padding:12px;font-size:18px;width:35%;border-radius:10px;border:none;text-align:center;background:#222;color:white}
-    label{font-size:14px;color:#aaa}
+    body{{background:#0a0a12;color:white;font-family:Arial;text-align:center;padding:15px}}
+    .card{{background:#1a1a2e;border-radius:15px;padding:15px;margin:10px 0}}
+    h1{{color:#00ff88;font-size:28px;margin:5px}}
+    .price{{font-size:32px;font-weight:bold;color:#00ff88}}
+    .bal{{font-size:22px}}
+    button{{padding:15px 30px;font-size:18px;border:none;border-radius:10px;margin:5px;cursor:pointer;font-weight:bold;width:45%}}
+    .start{{background:#00ff88;color:black}}
+    .stop{{background:#ff3333;color:white}}
+    .lotbtn{{background:#333;color:white;padding:10px 15px;width:28%;font-size:16px}}
+    .lotbtn.active{{background:#00ff88;color:black}}
+    input,select{{padding:12px;font-size:18px;width:60%;border-radius:10px;border:none;text-align:center;background:#222;color:white}}
+    label{{font-size:14px;color:#aaa}}
     </style></head><body>
-    <h1>NEXUS AI</h1><div>BTCUSDT | MICRO + ORDER BOOK | DEMO</div>
-    <div class="card"><div>PRICE</div><div class="price" id="price">---</div><div id="running">---</div></div>
-    <div class="card"><div class="bal">Balance: $<span id="balance">1000</span></div>
+    <h1>NEXUS AI</h1><div id="brokerLine" style="font-size:15px;color:#00ff88;font-weight:bold">EXNESS (KE) | ZERO | DEMO</div>
+    <div id="serverLine" style="font-size:13px;color:#aaa">Server: --- | Login: ---</div>
+    <div class="card"><div>PRICE - <span id="symLabel">BTCUSDz</span></div><div class="price" id="price">---</div><div id="running">---</div></div>
+    <div class="card"><div class="bal">Balance: $<span id="balance">0</span></div>
     <div>Profit: $<span id="total">0</span> | Wins: <span id="wins">0</span> | Losses: <span id="losses">0</span> | Open: <span id="open">0</span>/<span id="maxopen">3</span></div>
     <div id="trades" style="font-size:13px;margin-top:8px"></div></div>
-    <div class="card"><div>SETTINGS - MANUAL</div><br>
+    <div class="card"><div>SYMBOL - CHANGE ANYTIME</div><br>
+    <select id="symbolSelect" onchange="setSymbol()">{opts}</select>
+    <div style="font-size:12px;margin-top:5px">Pick BTC for Bitcoin, XAUUSDz for Gold</div><br><br>
     <label>LOT SIZE - UNLIMITED</label><br>
     <input id="lotInput" type="number" step="0.01" min="0.01" max="100000" value="0.04">
     <button class="lotbtn active" style="width:30%" onclick="setLotManual()">SET LOT</button>
@@ -68,8 +126,8 @@ def home():
     <button class="stop" onclick="doAction('stop')">STOP</button>
     <div id="msg" style="margin-top:10px;color:#00ff88"></div>
     <script>
-    async function refresh(){
-      try{
+    async function refresh(){{
+      try{{
         let r=await fetch('/status?v='+Date.now());
         let d=await r.json();
         document.getElementById('price').innerText='$'+Number(d.price).toLocaleString();
@@ -81,41 +139,50 @@ def home():
         document.getElementById('maxopen').innerText=d.config.max_open;
         document.getElementById('running').innerText=d.running?'RUNNING':'STOPPED';
         document.getElementById('running').style.color=d.running?'#00ff88':'#ff3333';
+        document.getElementById('brokerLine').innerText=d.config.broker+' | '+d.config.account_type+' | '+d.config.account_mode;
+        document.getElementById('serverLine').innerText='Server: '+d.config.server+' | Login: '+d.config.login;
+        document.getElementById('symLabel').innerText=d.config.symbol;
         let t='';
-        (d.trades||[]).forEach(x=>{t+=x.mode+' '+x.type+' @ $'+Math.round(x.entry)+' Lot '+x.lot+'<br>';});
+        (d.trades||[]).forEach(x=>{{t+=x.mode+' '+x.type+' @ $'+Math.round(x.entry)+' Lot '+x.lot+'<br>';}});
         document.getElementById('trades').innerHTML=t||'No open trades';
-      }catch(e){}
-    }
-    async function doAction(a){
+      }}catch(e){{}}
+    }}
+    async function doAction(a){{
       document.getElementById('msg').innerText='Please wait...';
       await fetch('/'+a+'?v='+Date.now());
       document.getElementById('msg').innerText=a=='start'?'NEXUS AI STARTED':'NEXUS AI STOPPED';
       setTimeout(refresh,500);
-    }
-    async function setLotManual(){
+    }}
+    async function setSymbol(){{
+      let s=document.getElementById('symbolSelect').value;
+      await fetch('/set_config?symbol='+s);
+      document.getElementById('msg').innerText='Symbol changed to '+s;
+    }}
+    async function setLotManual(){{
       let l=parseFloat(document.getElementById('lotInput').value);
-      if(isNaN(l)||l<=0){alert('Lot must be more than 0');return;}
+      if(isNaN(l)||l<=0){{alert('Lot must be more than 0');return;}}
       await fetch('/set_config?lot='+l+'&v='+Date.now());
       document.getElementById('msg').innerText='Lot set to '+l;
-    }
-    async function setOpenManual(){
+    }}
+    async function setOpenManual(){{
       let o=parseInt(document.getElementById('openInput').value);
-      if(isNaN(o)||o<1||o>10){alert('Open must be 1 to 10');return;}
+      if(isNaN(o)||o<1||o>10){{alert('Open must be 1 to 10');return;}}
       await fetch('/set_config?max_open='+o+'&v='+Date.now());
       document.getElementById('msg').innerText='Max Open set to '+o;
       setTimeout(refresh,500);
-    }
-    async function setLotQuick(l){
+    }}
+    async function setLotQuick(l){{
       document.getElementById('lotInput').value=l;
       await fetch('/set_config?lot='+l+'&v='+Date.now());
       document.getElementById('msg').innerText='Lot set to '+l;
-    }
+    }}
     setInterval(refresh,2000); refresh();
     </script></body></html>
     """
 @app.route('/status')
 def status():
-    return jsonify({"bot_name":CONFIG["bot_name"],"running":CONFIG["running"],"price":price,"balance":round(balance,2),"wins":wins,"losses":losses,"total":round(total,2),"open":len(trades),"config":CONFIG,"trades":trades})
+    live_bal = get_live_balance()
+    return jsonify({"bot_name":CONFIG["bot_name"],"running":CONFIG["running"],"price":price,"balance":round(live_bal,2),"wins":wins,"losses":losses,"total":round(total,2),"open":len(trades),"config":CONFIG,"trades":trades})
 @app.route('/start')
 def start():
     CONFIG["running"]=True
@@ -136,10 +203,17 @@ def set_cfg():
         CONFIG["max_open"]=int(request.args["max_open"])
     if "pip" in request.args:
         CONFIG["pip"]=float(request.args["pip"])
+    if "symbol" in request.args:
+        sym = request.args["symbol"]
+        if sym in SYMBOLS:
+            CONFIG["symbol"]=sym
+            if MT5:
+                try: MT5.symbol_select(sym, True)
+                except: pass
     return jsonify(CONFIG)
 PORT=int(os.environ.get("PORT",10000))
 threading.Thread(target=lambda: app.run(host="0.0.0.0",port=PORT),daemon=True).start()
-print("NEXUS AI STARTED - MICRO + ORDERBOOK - TRENDING + SIDEWAYS - DEMO",flush=True)
+print("NEXUS AI STARTED - MICRO + ORDERBOOK - TRENDING + SIDEWAYS",flush=True)
 while True:
     try:
         p=get_price()
@@ -162,7 +236,15 @@ while True:
                         signal=sw_sig; mode_used="SIDEWAYS"
             if signal:
                 trades.append({"type":signal,"entry":p,"highest":p,"lowest":p,"sl":None,"mode":mode_used,"lot":CONFIG["lot"]})
-                print(f">>> NEXUS AI {mode_used} {signal} @ {p} Lot {CONFIG['lot']}",flush=True)
+                print(f">>> NEXUS AI {mode_used} {signal} @ {p} Lot {CONFIG['lot']} Sym {CONFIG['symbol']}",flush=True)
+                if MT5:
+                    try:
+                        tick = MT5.symbol_info_tick(CONFIG["symbol"])
+                        otype = MT5.ORDER_TYPE_BUY if signal=="BUY" else MT5.ORDER_TYPE_SELL
+                        req = {"action": MT5.TRADE_ACTION_DEAL, "symbol": CONFIG["symbol"], "volume": float(CONFIG["lot"]), "type": otype, "price": tick.ask if signal=="BUY" else tick.bid, "deviation": 20, "magic": 20261228, "comment": "NEXUS AI", "type_time": MT5.ORDER_TIME_GTC, "type_filling": MT5.ORDER_FILLING_IOC}
+                        res = MT5.order_send(req)
+                        print(f"MT5 Order: {res}", flush=True)
+                    except Exception as e: print(f"MT5 order error {e}", flush=True)
         last_price=p; last_time=now_ms
         if CONFIG["running"]:
             still=[]
