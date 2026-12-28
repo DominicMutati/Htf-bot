@@ -5,13 +5,13 @@ app = Flask(__name__)
 
 SYMBOLS = {
     "BTCUSDz": {"binance": "BTCUSDT", "label": "Bitcoin"},
-    "XAUUSDz": {"binance": "XAUUSDT", "label": "Gold"},
+    "XAUUSDz": {"binance": "PAXGUSDT", "label": "Gold"},
     "EURUSDz": {"binance": "EURUSDT", "label": "Euro/USD"},
     "GBPUSDz": {"binance": "GBPUSDT", "label": "GBP/USD"},
-    "US30z": {"binance": "US30", "label": "US30"},
+    "US30z": {"binance": "BTCUSDT", "label": "US30"},
 }
 
-CONFIG = {"bot_name":"NEXUS AI","broker":"EXNESS (KE)","account_type":"ZERO","account_mode":"DEMO","server":"Not Connected","login":"Not Connected","symbol":"BTCUSDz","running":False,"lot":0.04,"max_lot":100000,"max_open":3,"pip":1.0}
+CONFIG = {"bot_name":"NEXUS AI","broker":"NOT CONNECTED","account_type":"-","account_mode":"NO BROKER","server":"Not Connected","login":"Not Connected","symbol":"BTCUSDz","running":False,"lot":0.04,"max_lot":100000,"max_open":3,"pip":1.0}
 balance=0.0; wins=0; losses=0; total=0.0
 trades=[]; history=deque(maxlen=100); price=0; last_price=0; last_time=0
 
@@ -23,8 +23,16 @@ try:
         if info:
             CONFIG["login"] = info.login
             CONFIG["server"] = info.server
+            CONFIG["broker"] = info.server
             CONFIG["account_mode"] = "DEMO" if info.trade_mode == 0 else "REAL"
-            CONFIG["broker"] = "EXNESS (KE)"
+            if "Zero" in info.server or "ZERO" in info.server or "zero" in info.server:
+                CONFIG["account_type"] = "ZERO"
+            elif "Standard" in info.server or "standard" in info.server:
+                CONFIG["account_type"] = "STANDARD"
+            elif "Pro" in info.server:
+                CONFIG["account_type"] = "PRO"
+            else:
+                CONFIG["account_type"] = info.server
             balance = float(info.balance)
             print(f"MT5 CONNECTED: {info.login} {info.server} {CONFIG['account_mode']} Bal={balance}", flush=True)
 except Exception as e:
@@ -39,7 +47,16 @@ def get_live_balance():
             if info:
                 CONFIG["login"] = info.login
                 CONFIG["server"] = info.server
+                CONFIG["broker"] = info.server
                 CONFIG["account_mode"] = "DEMO" if info.trade_mode == 0 else "REAL"
+                if "Zero" in info.server or "ZERO" in info.server or "zero" in info.server:
+                    CONFIG["account_type"] = "ZERO"
+                elif "Standard" in info.server or "standard" in info.server:
+                    CONFIG["account_type"] = "STANDARD"
+                elif "Pro" in info.server:
+                    CONFIG["account_type"] = "PRO"
+                else:
+                    CONFIG["account_type"] = info.server
                 balance = float(info.balance)
                 return balance
         except: pass
@@ -101,8 +118,8 @@ def home():
     input,select{{padding:12px;font-size:18px;width:60%;border-radius:10px;border:none;text-align:center;background:#222;color:white}}
     label{{font-size:14px;color:#aaa}}
     </style></head><body>
-    <h1>NEXUS AI</h1><div id="brokerLine" style="font-size:15px;color:#00ff88;font-weight:bold">EXNESS (KE) | ZERO | DEMO</div>
-    <div id="serverLine" style="font-size:13px;color:#aaa">Server: --- | Login: ---</div>
+    <h1>NEXUS AI</h1><div id="brokerLine" style="font-size:15px;color:#00ff88;font-weight:bold">NOT CONNECTED | - | NO BROKER</div>
+    <div id="serverLine" style="font-size:13px;color:#aaa">Server: Not Connected | Login: Not Connected</div>
     <div class="card"><div>PRICE - <span id="symLabel">BTCUSDz</span></div><div class="price" id="price">---</div><div id="running">---</div></div>
     <div class="card"><div class="bal">Balance: $<span id="balance">0</span></div>
     <div>Profit: $<span id="total">0</span> | Wins: <span id="wins">0</span> | Losses: <span id="losses">0</span> | Open: <span id="open">0</span>/<span id="maxopen">3</span></div>
@@ -157,6 +174,7 @@ def home():
       let s=document.getElementById('symbolSelect').value;
       await fetch('/set_config?symbol='+s);
       document.getElementById('msg').innerText='Symbol changed to '+s;
+      setTimeout(refresh,500);
     }}
     async function setLotManual(){{
       let l=parseFloat(document.getElementById('lotInput').value);
@@ -193,6 +211,7 @@ def stop():
     return "NEXUS AI STOPPED"
 @app.route('/set_config')
 def set_cfg():
+    global price, last_price, history
     if "lot" in request.args:
         new_lot=float(request.args["lot"])
         if new_lot<=CONFIG["max_lot"]:
@@ -207,6 +226,7 @@ def set_cfg():
         sym = request.args["symbol"]
         if sym in SYMBOLS:
             CONFIG["symbol"]=sym
+            price=0; last_price=0; history.clear()
             if MT5:
                 try: MT5.symbol_select(sym, True)
                 except: pass
