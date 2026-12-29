@@ -19,7 +19,6 @@ def check_new_day():
     if d!=today_str:
         today_str=d
         daily_stats={"date":d,"BASE":{"wins":0,"total":0},"PRED":{"wins":0,"total":0},"HIST_BASE":daily_stats["HIST_BASE"],"HIST_PRED":daily_stats["HIST_PRED"]}
-        print(f"NEW DAY {d} - live reset, history kept",flush=True)
 
 def real_conf(key):
     live=daily_stats[key]; hist=daily_stats["HIST_"+key]
@@ -35,7 +34,7 @@ def backtest_history():
             r=requests.get(f"https://data-api.binance.vision/api/v3/klines?symbol={bsym}&interval=1s&limit=500",timeout=5)
             closes=[float(x[4]) for x in r.json()]
             pip=cfg["pip"]; tp=cfg["tp"]*pip; sl=cfg["sl"]*pip
-            for i in range(5, len(closes)-5):
+            for i in range(5, len(closes)-35):
                 last5=closes[i-5:i]
                 diffs=[last5[j+1]-last5[j] for j in range(4)]
                 is_pred=all(d>0 for d in diffs) or all(d<0 for d in diffs)
@@ -46,7 +45,8 @@ def backtest_history():
                 if not sig: continue
                 entry=closes[i]
                 win=None
-                for k in range(i+1, min(i+4, len(closes))):
+                # FIX 1: look ahead 30 sec, not 3 sec
+                for k in range(i+1, min(i+31, len(closes))):
                     p=closes[k]
                     if sig=="BUY":
                         if p>=entry+tp: win=True; break
@@ -155,8 +155,8 @@ def detect_omega(sym, bid, ask, now_ms):
             strength=85; is_pred=True
     key="PRED" if is_pred else "BASE"
     rc=real_conf(key)
-    # NO LOSING PATTERNS - if Real <55%, show SKIPPED, do not trade
-    allowed = (rc is not None and rc>=CONFIG["min_real"])
+    # FIX 2: No data = ALLOW, only block if proven losing <55%
+    allowed = (rc is None or rc>=CONFIG["min_real"])
     if signal:
         signals[sym]={"signal":signal if allowed else "SKIP","strength":strength,"real_conf":rc,"pred":is_pred,"updated":now_ms,"key":key,"allowed":allowed}
     else:
@@ -216,7 +216,7 @@ def home():
     async function doStop(){{await fetch('/stop');document.getElementById('runState').innerText='STOPPED';document.getElementById('runState').style.color='#ff3333';}}
     async function setMode(m){{await fetch('/set_mode?mode='+m);document.getElementById('mode').innerText=m;}}
     function showSig(a,b,c,d,s){{a.innerText=s.signal;a.style.color=s.signal=='BUY'?'#00ff88':s.signal=='SELL'?'#ff3333':s.signal=='SKIP'?'#ff9900':'#aaa';b.innerText='Strength '+s.strength;c.innerText='Real: '+(s.real_conf===null?'Learning...':s.real_conf+'%')+(s.signal=='SKIP'?' - SKIPPED LOSING':'');d.innerText='Lot: '+(s.strength>=85?'0.05':s.strength>=60?'0.02':'0.01');}}
-    setInterval(async()=>{{let r=await fetch('/status');let d=await r.json();document.getElementById('b').innerText=d.balance;document.getElementById('w').innerText=d.wins;document.getElementById('l').innerText=d.losses;document.getElementById('open').innerText=(d.trades||[]).length;document.getElementById('runState').innerText=d.running?'RUNNING - TRADING':'STOPPED';document.getElementById('runState').style.color=d.running?'#00ff88':'#ff3333';let bd=d.daily.BASE, pd=d.daily.PRED, hb=d.daily.HIST_BASE, hp=d.daily.HIST_PRED;let bTot=bd.total+hb.total, pTot=pd.total+hp.total;document.getElementById('baseReal').innerText=bTot<5?'Learning...':Math.round((bd.wins+hb.wins)/bTot*100)+'% ('+bTot+' trades)'+(Math.round((bd.wins+hb.wins)/bTot*100)<55?' - BLOCKED':' - ALLOWED');document.getElementById('predReal').innerText=pTot<5?'Learning...':Math.round((pd.wins+hp.wins)/pTot*100)+'% ('+pTot+' trades)'+(Math.round((pd.wins+hp.wins)/pTot*100)<55?' - BLOCKED':' - ALLOWED');document.getElementById('trades').innerHTML=(d.trades||[]).map(x=>x.type+' '+x.symbol+' @ '+x.entry+' Lot '+x.lot+'<br>').join('')||'No open';let s=d.signals||{{}};let b=Object.keys(s).find(k=>k.startsWith('BTC'));let g=Object.keys(s).find(k=>k.startsWith('XAU'));if(b) showSig(document.getElementById('btcSig'),document.getElementById('btcStrength'),document.getElementById('btcReal'),document.getElementById('btcLot'),s[b]);if(g) showSig(document.getElementById('goldSig'),document.getElementById('goldStrength'),document.getElementById('goldReal'),document.getElementById('goldLot'),s[g]);}},1000)
+    setInterval(async()=>{{let r=await fetch('/status');let d=await r.json();document.getElementById('b').innerText=d.balance;document.getElementById('w').innerText=d.wins;document.getElementById('l').innerText=d.losses;document.getElementById('open').innerText=(d.trades||[]).length;document.getElementById('runState').innerText=d.running?'RUNNING - TRADING':'STOPPED';document.getElementById('runState').style.color=d.running?'#00ff88':'#ff3333';let bd=d.daily.BASE, pd=d.daily.PRED, hb=d.daily.HIST_BASE, hp=d.daily.HIST_PRED;let bTot=bd.total+hb.total, pTot=pd.total+hp.total;document.getElementById('baseReal').innerText=bTot<5?'Learning... (trade allowed)':Math.round((bd.wins+hb.wins)/bTot*100)+'% ('+bTot+' trades)'+(Math.round((bd.wins+hb.wins)/bTot*100)<55?' - BLOCKED':' - ALLOWED');document.getElementById('predReal').innerText=pTot<5?'Learning... (trade allowed)':Math.round((pd.wins+hp.wins)/pTot*100)+'% ('+pTot+' trades)'+(Math.round((pd.wins+hp.wins)/pTot*100)<55?' - BLOCKED':' - ALLOWED');document.getElementById('trades').innerHTML=(d.trades||[]).map(x=>x.type+' '+x.symbol+' @ '+x.entry+' Lot '+x.lot+'<br>').join('')||'No open';let s=d.signals||{{}};let b=Object.keys(s).find(k=>k.startsWith('BTC'));let g=Object.keys(s).find(k=>k.startsWith('XAU'));if(b) showSig(document.getElementById('btcSig'),document.getElementById('btcStrength'),document.getElementById('btcReal'),document.getElementById('btcLot'),s[b]);if(g) showSig(document.getElementById('goldSig'),document.getElementById('goldStrength'),document.getElementById('goldReal'),document.getElementById('goldLot'),s[g]);}},1000)
     </script></body></html>
     """
 @app.route('/status')
@@ -235,7 +235,7 @@ def set_mode():
 
 PORT=int(os.environ.get("PORT",10000))
 threading.Thread(target=lambda: app.run(host="0.0.0.0",port=PORT),daemon=True).start()
-print("NEXUS OMEGA - NO LOSING PATTERNS - MIN REAL 55%",flush=True)
+print("NEXUS OMEGA - NO LOSING PATTERNS - MIN REAL 55% - FIXED",flush=True)
 
 last_trade_time={sym:0 for sym in SYMBOLS}
 while True:
@@ -287,9 +287,8 @@ while True:
                 if len(trades)>=CONFIG["max_open"]: break
                 if len([x for x in trades if x["symbol"]==sym])>=3: continue
                 if now_ms-last_trade_time[sym]<1000: continue
-                sig=signals.get(sym,{"signal":"WAIT","strength":0,"pred":False,"allowed":False})
-                # NO LOSING PATTERNS - double check here too
-                if not sig.get("allowed"): continue
+                sig=signals.get(sym,{"signal":"WAIT","strength":0,"pred":False,"allowed":True})
+                if not sig.get("allowed",True): continue
                 signal=sig["signal"] if sig["signal"] in ["BUY","SELL"] else None
                 is_pred=sig["pred"]; strength=sig["strength"]
                 if not signal: continue
