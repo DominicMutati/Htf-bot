@@ -3,16 +3,17 @@ from flask import Flask, jsonify, request
 from collections import deque
 app = Flask(__name__)
 
+# SYMBOLS - BASE names only. Bot auto-finds broker version below.
 SYMBOLS = {
-    "BTCUSDz": {"binance": "BTCUSDT", "label": "Bitcoin"},
-    "XAUUSDz": {"binance": "PAXGUSDT", "label": "Gold"},
-    "EURUSDz": {"binance": "EURUSDT", "label": "Euro/USD"},
-    "GBPUSDz": {"binance": "GBPUSDT", "label": "GBP/USD"},
-    "US30z": {"binance": "BTCUSDT", "label": "US30"},
+    "BTCUSD": {"binance": "BTCUSDT", "label": "Bitcoin"},
+    "XAUUSD": {"binance": "PAXGUSDT", "label": "Gold"},
+    "EURUSD": {"binance": "EURUSDT", "label": "Euro/USD"},
+    "GBPUSD": {"binance": "GBPUSDT", "label": "GBP/USD"},
+    "US30": {"binance": "BTCUSDT", "label": "US30"},
 }
 
 # CHANGED: pip = PIP START, sl = separate SL box, BE fixed 3 pips
-CONFIG = {"bot_name":"NEXUS AI","broker":"NOT CONNECTED","account_type":"-","account_mode":"NO BROKER","server":"Not Connected","login":"Not Connected","symbol":"BTCUSDz","running":False,"lot":0.04,"max_lot":100000,"max_open":3,"pip":1.0,"sl":-1.0}
+CONFIG = {"bot_name":"NEXUS AI","broker":"NOT CONNECTED","account_type":"-","account_mode":"NO BROKER","server":"Not Connected","login":"Not Connected","symbol":"BTCUSD","running":False,"lot":0.04,"max_lot":100000,"max_open":3,"pip":1.0,"sl":-1.0}
 balance=0.0; wins=0; losses=0; total=0.0
 trades=[]; history=deque(maxlen=100); price=0; last_price=0; last_time=0
 
@@ -28,6 +29,25 @@ try:
             print(f"MT5 CONNECTED: {info.login} {info.server} {CONFIG['account_mode']} Bal={balance}",flush=True)
 except Exception as e:
     print(f"MT5 not available: {e}",flush=True); MT5=None
+
+# SYMBOL ONLY - AUTO-DETECT ANY BROKER: BTCUSD -> BTCUSD / BTCUSDz / BTCUSDm / BTCUSD. etc
+if MT5:
+    try:
+        all_syms = [x.name for x in MT5.symbols_get()]
+        for base in list(SYMBOLS.keys()):
+            if base in all_syms:
+                MT5.symbol_select(base, True)
+                continue
+            for name in all_syms:
+                if name.startswith(base):
+                    SYMBOLS[name] = SYMBOLS.pop(base)
+                    if CONFIG["symbol"] == base:
+                        CONFIG["symbol"] = name
+                    MT5.symbol_select(name, True)
+                    print(f"AUTO SYMBOL: {base} -> {name}", flush=True)
+                    break
+    except Exception as e:
+        print(f"auto symbol error {e}", flush=True)
 
 def get_live_balance():
     global balance
@@ -56,6 +76,7 @@ def get_price():
     sym=CONFIG["symbol"]
     if MT5:
         try:
+            MT5.symbol_select(sym, True)
             tick=MT5.symbol_info_tick(sym)
             if tick and tick.ask>0: return float(tick.ask)
         except: pass
@@ -90,7 +111,9 @@ def close_real_trade(t, close_price):
     global wins, losses, total
     if not MT5 or t.get("ticket") is None: return False
     try:
+        MT5.symbol_select(CONFIG["symbol"], True)
         tick=MT5.symbol_info_tick(CONFIG["symbol"])
+        if tick is None: return False
         otype=MT5.ORDER_TYPE_SELL if t["type"]=="BUY" else MT5.ORDER_TYPE_BUY
         cprice=tick.bid if t["type"]=="BUY" else tick.ask
         req={"action":MT5.TRADE_ACTION_DEAL,"symbol":CONFIG["symbol"],"volume":float(t["lot"]),"type":otype,"position":int(t["ticket"]),"price":cprice,"deviation":20,"magic":20261228,"comment":"NEXUS AI CLOSE","type_time":MT5.ORDER_TIME_GTC,"type_filling":MT5.ORDER_FILLING_IOC}
@@ -114,7 +137,7 @@ def home():
     <html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>NEXUS AI - REAL</title>
     <style>body{{background:#0a0a12;color:white;font-family:Arial;text-align:center;padding:15px}}.card{{background:#1a1a2e;border-radius:15px;padding:15px;margin:10px 0}}h1{{color:#00ff88;font-size:28px}}.price{{font-size:32px;font-weight:bold;color:#00ff88}}.bal{{font-size:22px}}button{{padding:15px 30px;font-size:18px;border:none;border-radius:10px;margin:5px;cursor:pointer;font-weight:bold;width:45%}}.start{{background:#00ff88;color:black}}.stop{{background:#ff3333;color:white}}.lotbtn{{background:#333;color:white;padding:10px 15px;width:28%;font-size:16px}}input,select{{padding:12px;font-size:18px;width:60%;border-radius:10px;border:none;text-align:center;background:#222;color:white}}label{{font-size:14px;color:#aaa}}</style></head><body>
     <h1>NEXUS AI - REAL</h1><div id="brokerLine" style="font-size:15px;color:#00ff88;font-weight:bold">NOT CONNECTED</div><div id="serverLine" style="font-size:13px;color:#aaa">Server: Not Connected</div>
-    <div class="card"><div>PRICE - <span id="symLabel">BTCUSDz</span></div><div class="price" id="price">---</div><div id="running">---</div></div>
+    <div class="card"><div>PRICE - <span id="symLabel">BTCUSD</span></div><div class="price" id="price">---</div><div id="running">---</div></div>
     <div class="card"><div class="bal">Balance: $<span id="balance">0</span> | Equity: $<span id="equity">0</span></div><div>Floating: $<span id="floating">0</span></div><div>Profit: $<span id="total">0</span> | Wins: <span id="wins">0</span> | Losses: <span id="losses">0</span> | Open: <span id="open">0</span>/<span id="maxopen">3</span></div><div>Pip Start: <span id="pipShow">1</span> | SL: <span id="slShow">-1</span> | Lot: <span id="lotShow">0.04</span></div><div id="trades" style="font-size:13px;margin-top:8px"></div></div>
     <div class="card"><div>SYMBOL</div><br><select id="symbolSelect" onchange="setSymbol()">{opts}</select><br><br>
     <label>LOT SIZE</label><br><input id="lotInput" type="number" step="0.01" min="0.01" value="0.04"><button class="lotbtn" style="width:30%" onclick="setLotManual()">SET LOT</button><br><br>
@@ -197,16 +220,20 @@ while True:
                 ticket=None
                 if MT5:
                     try:
+                        MT5.symbol_select(CONFIG["symbol"], True)
                         tick=MT5.symbol_info_tick(CONFIG["symbol"])
-                        otype=MT5.ORDER_TYPE_BUY if signal=="BUY" else MT5.ORDER_TYPE_SELL
-                        req={"action":MT5.TRADE_ACTION_DEAL,"symbol":CONFIG["symbol"],"volume":float(CONFIG["lot"]),"type":otype,"price":tick.ask if signal=="BUY" else tick.bid,"deviation":20,"magic":20261228,"comment":"NEXUS AI","type_time":MT5.ORDER_TIME_GTC,"type_filling":MT5.ORDER_FILLING_IOC}
-                        res=MT5.order_send(req)
-                        print(f"MT5 Order: {res}",flush=True)
-                        if res and res.retcode==MT5.TRADE_RETCODE_DONE:
-                            poss=MT5.positions_get(symbol=CONFIG["symbol"])
-                            ticket=poss[-1].ticket if poss else res.order
+                        if tick is None:
+                            print(f"MT5 tick is None for {CONFIG['symbol']}, skipping", flush=True)
                         else:
-                            print(f"MT5 order FAILED, NOT adding fake trade",flush=True); ticket=None
+                            otype=MT5.ORDER_TYPE_BUY if signal=="BUY" else MT5.ORDER_TYPE_SELL
+                            req={"action":MT5.TRADE_ACTION_DEAL,"symbol":CONFIG["symbol"],"volume":float(CONFIG["lot"]),"type":otype,"price":tick.ask if signal=="BUY" else tick.bid,"deviation":20,"magic":20261228,"comment":"NEXUS AI","type_time":MT5.ORDER_TIME_GTC,"type_filling":MT5.ORDER_FILLING_IOC}
+                            res=MT5.order_send(req)
+                            print(f"MT5 Order: {res}",flush=True)
+                            if res and res.retcode==MT5.TRADE_RETCODE_DONE:
+                                poss=MT5.positions_get(symbol=CONFIG["symbol"])
+                                ticket=poss[-1].ticket if poss else res.order
+                            else:
+                                print(f"MT5 order FAILED, NOT adding fake trade",flush=True); ticket=None
                     except Exception as e: print(f"MT5 order error {e}",flush=True); ticket=None
                 if ticket is not None:
                     trades.append({"type":signal,"entry":p,"highest":p,"lowest":p,"sl":None,"mode":mode_used,"lot":CONFIG["lot"],"ticket":ticket})
