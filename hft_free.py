@@ -91,6 +91,19 @@ def get_pip_size(sym):
     if "BTC" in sym or "US30" in sym: return 1.0
     return 0.0001
 
+# ADDED ONLY - FILLING AUTO-DETECT ANY BROKER
+def get_filling_mode(sym):
+    if MT5:
+        try:
+            info = MT5.symbol_info(sym)
+            if info:
+                if info.filling_mode & 2:
+                    return MT5.ORDER_FILLING_IOC
+                if info.filling_mode & 1:
+                    return MT5.ORDER_FILLING_FOK
+        except: pass
+    return MT5.ORDER_FILLING_RETURN
+
 def get_book_pct():
     try:
         bsym=SYMBOLS.get(CONFIG["symbol"],{}).get("binance","BTCUSDT")
@@ -116,7 +129,7 @@ def close_real_trade(t, close_price):
         if tick is None: return False
         otype=MT5.ORDER_TYPE_SELL if t["type"]=="BUY" else MT5.ORDER_TYPE_BUY
         cprice=tick.bid if t["type"]=="BUY" else tick.ask
-        req={"action":MT5.TRADE_ACTION_DEAL,"symbol":CONFIG["symbol"],"volume":float(t["lot"]),"type":otype,"position":int(t["ticket"]),"price":cprice,"deviation":20,"magic":20261228,"comment":"NEXUS AI CLOSE","type_time":MT5.ORDER_TIME_GTC,"type_filling":MT5.ORDER_FILLING_IOC}
+        req={"action":MT5.TRADE_ACTION_DEAL,"symbol":CONFIG["symbol"],"volume":float(t["lot"]),"type":otype,"position":int(t["ticket"]),"price":cprice,"deviation":20,"magic":20261228,"comment":"NEXUS AI CLOSE","type_time":MT5.ORDER_TIME_GTC,"type_filling":get_filling_mode(CONFIG["symbol"])}
         res=MT5.order_send(req)
         print(f"MT5 CLOSE {t['type']} ticket={t['ticket']} -> {res}",flush=True)
         if res and res.retcode==MT5.TRADE_RETCODE_DONE:
@@ -226,7 +239,7 @@ while True:
                             print(f"MT5 tick is None for {CONFIG['symbol']}, skipping", flush=True)
                         else:
                             otype=MT5.ORDER_TYPE_BUY if signal=="BUY" else MT5.ORDER_TYPE_SELL
-                            req={"action":MT5.TRADE_ACTION_DEAL,"symbol":CONFIG["symbol"],"volume":float(CONFIG["lot"]),"type":otype,"price":tick.ask if signal=="BUY" else tick.bid,"deviation":20,"magic":20261228,"comment":"NEXUS AI","type_time":MT5.ORDER_TIME_GTC,"type_filling":MT5.ORDER_FILLING_IOC}
+                            req={"action":MT5.TRADE_ACTION_DEAL,"symbol":CONFIG["symbol"],"volume":float(CONFIG["lot"]),"type":otype,"price":tick.ask if signal=="BUY" else tick.bid,"deviation":20,"magic":20261228,"comment":"NEXUS AI","type_time":MT5.ORDER_TIME_GTC,"type_filling":get_filling_mode(CONFIG["symbol"])}
                             res=MT5.order_send(req)
                             print(f"MT5 Order: {res}",flush=True)
                             if res and res.retcode==MT5.TRADE_RETCODE_DONE:
