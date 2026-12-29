@@ -11,7 +11,7 @@ SYMBOLS = {
     "US30z": {"binance": "BTCUSDT", "label": "US30"},
 }
 
-# CHANGED: pip = PIP START, sl = separate SL box, BE fixed 1 pip
+# CHANGED: pip = PIP START, sl = separate SL box, BE fixed 3 pips
 CONFIG = {"bot_name":"NEXUS AI","broker":"NOT CONNECTED","account_type":"-","account_mode":"NO BROKER","server":"Not Connected","login":"Not Connected","symbol":"BTCUSDz","running":False,"lot":0.04,"max_lot":100000,"max_open":3,"pip":1.0,"sl":-1.0}
 balance=0.0; wins=0; losses=0; total=0.0
 trades=[]; history=deque(maxlen=100); price=0; last_price=0; last_time=0
@@ -120,7 +120,7 @@ def home():
     <label>LOT SIZE</label><br><input id="lotInput" type="number" step="0.01" min="0.01" value="0.04"><button class="lotbtn" style="width:30%" onclick="setLotManual()">SET LOT</button><br><br>
     <label>MAX OPEN TRADES - MANUAL</label><br><input id="openInput" type="number" step="1" min="1" max="10" value="3"><button class="lotbtn" style="width:30%" onclick="setOpenManual()">SET OPEN</button><br><br>
     <label>PIP START - MANUAL (when trailing starts, 1 = 1 real pip)</label><br><input id="pipInput" type="number" step="0.5" min="0.5" max="100" value="1"><button class="lotbtn" style="width:30%" onclick="setPipManual()">SET PIP START</button><br><br>
-    <label>SL - MANUAL (e.g. -1, -3, -9 - closes if loss hits this)</label><br><input id="slInput" type="number" step="0.5" max="0" value="-1"><button class="lotbtn" style="width:30%" onclick="setSlManual()">SET SL</button><br><small style="color:#aaa">BE fixed at +1 pip (0.1 profit) - locks to 0 no matter PIP START. Trail fixed to 1.</small><br><br>
+    <label>SL - MANUAL (e.g. -1, -3, -9 - closes if loss hits this)</label><br><input id="slInput" type="number" step="0.5" max="0" value="-1"><button class="lotbtn" style="width:30%" onclick="setSlManual()">SET SL</button><br><small style="color:#aaa">BE fixed at +3 pips - locks to +3 no matter PIP START. Trail fixed to 1.</small><br><br>
     <button class="lotbtn" onclick="setLotQuick(0.02)">0.02</button><button class="lotbtn" onclick="setLotQuick(0.03)">0.03</button><button class="lotbtn" onclick="setLotQuick(0.04)">0.04</button></div>
     <button class="start" onclick="doAction('start')">START</button><button class="stop" onclick="doAction('stop')">STOP</button><div id="msg" style="margin-top:10px;color:#00ff88"></div>
     <script>
@@ -162,7 +162,7 @@ def set_cfg():
     return jsonify(CONFIG)
 PORT=int(os.environ.get("PORT",10000))
 threading.Thread(target=lambda: app.run(host="0.0.0.0",port=PORT),daemon=True).start()
-print("NEXUS AI STARTED - REAL - MT5 MIRROR - PIP START + SL SEPARATE - BE FIXED 1",flush=True)
+print("NEXUS AI STARTED - REAL - MT5 MIRROR - PIP START + SL SEPARATE - BE FIXED 3",flush=True)
 while True:
     try:
         p=get_price()
@@ -172,7 +172,7 @@ while True:
         pip_size=get_pip_size(CONFIG["symbol"])
         pip_start_dist=CONFIG["pip"]*pip_size  # when trailing starts
         sl_dist=CONFIG["sl"]*pip_size  # e.g. -1 * pip_size = -0.1 for XAU
-        be_dist=1.0*pip_size  # BE FIXED at +1 pip = 0.1 for XAU
+        be_dist=3.0*pip_size  # BE FIXED at +3 pips
         trail_dist=1.0*pip_size  # TRAIL FIXED to 1 pip
         if MT5:
             try:
@@ -218,8 +218,8 @@ while True:
                 should_close=False; close_price=p
                 # CHANGED LOGIC ONLY - entry, BE, SL, TRAIL split
                 if t["type"]=="BUY":
-                    # BE - ALWAYS at +1 pip, no matter PIP START
-                    if p>=t["entry"]+be_dist and t["sl"] is None: t["sl"]=t["entry"]
+                    # BE - ALWAYS at +3 pips, no matter PIP START
+                    if p>=t["entry"]+be_dist and t["sl"] is None: t["sl"]=t["entry"]+be_dist
                     # SL - separate box, only if BE not yet locked
                     if p<=t["entry"]+sl_dist and t["sl"] is None: should_close=True
                     if t["sl"] is not None:
@@ -230,7 +230,7 @@ while True:
                             if new_sl>t["sl"]: t["sl"]=new_sl
                         if p<=t["sl"]: should_close=True
                 else:
-                    if p<=t["entry"]-be_dist and t["sl"] is None: t["sl"]=t["entry"]
+                    if p<=t["entry"]-be_dist and t["sl"] is None: t["sl"]=t["entry"]-be_dist
                     if p>=t["entry"]-sl_dist and t["sl"] is None: should_close=True
                     if t["sl"] is not None:
                         if p<t["lowest"]: t["lowest"]=p
