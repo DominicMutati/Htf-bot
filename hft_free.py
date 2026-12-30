@@ -11,17 +11,18 @@ ALL_SYMBOLS = {
 }
 CONFIG = {"broker": "NOT CONNECTED", "account_mode": "NO BROKER", "server": "Not Connected", "login": "Not Connected", "running": False, "selected": "GOLD", "active_symbol": "XAUUSD"}
 balance = 0.0; wins = 0; losses = 0; total = 0.0; trades = []
-# EDITED: losses never seen in Positions - cut if still negative after 50ms, phone refresh is 500ms, so 50ms loser never appears
-CUT_TIME_MS = 50
-CUT_FLOATING = 0.00  # was -0.50, -0.50 is already red on phone, 0.00 means any red is cut
-TRAIL_GIVEBACK = 0.50  # winner closes when it gives back 0.50 from peak floating
-ENTRY_MOVE = 0.10  # EDITED: open only after price already moved 0.10 in direction, so trade starts with momentum
-lot_cycle = [0.01, 0.02, 0.03, 0.04, 0.05]
+# FIXED
+CUT_MOVE = 0.32  # cut if price moves 0.32 against after 1 sec - spread 0.22 + 0.10 real move
+CUT_TIME_MS = 1000  # wait 1 sec, give price time to cover spread - was 50ms, cut every trade
+TRAIL_GIVEBACK = 0.50  # close winner when it gives back 0.50 from peak floating
+ENTRY_MOVE = 0.10  # open only after price moved 0.10 in direction
+LOT = 0.01  # always 0.01 - 0.05 lost -1.10 spread
 lot_index = 0
 next_direction = "BUY"
 winner_peak_floating = 0.0
 v_mid = 0.0
 v_time = 0
+last_close_ms = 0
 signals = {"CURRENT": {"signal": "WAIT", "strength": 0}}
 
 MT5 = None
@@ -74,11 +75,6 @@ def get_tick(sym):
             if t and t.ask > 0: return float(t.bid), float(t.ask)
         except: pass
     return 0, 0
-def next_lot():
-    global lot_index
-    lot = lot_cycle[lot_index % len(lot_cycle)]
-    lot_index += 1
-    return lot
 def close_trade(t):
     global wins, losses, total
     if not MT5 or t.get("ticket") is None: return False
@@ -120,8 +116,8 @@ def open_market(sym, signal, lot):
 @app.route('/')
 def home():
     return f"""<html><head><meta name='viewport' content='width=device-width, initial-scale=1'></head><body style='background:#0a0a12;color:white;text-align:center;font-family:Arial;padding:15px;margin:0'>
-<h1 style='color:#00ff88;margin:5px'>STRADDLE AI - NEVER SEE LOSS</h1>
-<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | Cut if still negative after 50ms, phone never shows it</div>
+<h1 style='color:#00ff88;margin:5px'>STRADDLE AI - FIXED</h1>
+<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | 1 Trade Chain, Cut -0.32 after 1s, Lot 0.01</div>
 <div style='font-size:16px;margin:8px'>Trading: <b id='sel' style='color:#00ff88'>{CONFIG['selected']} ({CONFIG['active_symbol']})</b></div>
 <div style='font-size:18px;margin:8px'>Balance: $<span id='b'>0</span> | Profit: $<span id='p'>0</span></div>
 <div style='font-size:14px'>Wins: <span id='w'>0</span> Losses: <span id='l'>0</span></div>
@@ -163,14 +159,21 @@ def start(): CONFIG["running"] = True; return "STARTED"
 def stop(): CONFIG["running"] = False; return "STOPPED"
 @app.route('/toggle')
 def toggle():
-    global next_direction, winner_peak_floating, v_mid
+    global next_direction, winner_peak_floating, v_mid, trades
     CONFIG["running"] = not CONFIG["running"]
     next_direction = "BUY"; winner_peak_floating = 0.0; v_mid = 0.0
     if not CONFIG["running"]:
+        # FIXED: STOP closes all open trades + pending, no orphan like SELL 0.04 +0.48 left open
         try:
             if MT5:
+                for p in (MT5.positions_get() or []):
+                    try:
+                        t = {"type": "BUY" if p.type == 0 else "SELL", "ticket": int(p.ticket), "symbol": p.symbol, "lot": float(p.volume)}
+                        close_trade(t)
+                    except: pass
                 for o in (MT5.orders_get() or []):
                     MT5.order_send({"action": MT5.TRADE_ACTION_REMOVE, "order": int(o.ticket)})
+                trades = []
         except: pass
     print(f"TOGGLE running={CONFIG['running']}", flush=True)
     return "RUNNING" if CONFIG["running"] else "STOPPED"
@@ -187,7 +190,7 @@ def set_symbol():
 
 PORT = int(os.environ.get("PORT", 10000))
 threading.Thread(target=lambda: app.run(host="0.0.0.0", port=PORT), daemon=True).start()
-print(f"STRADDLE AI NEVER SEE LOSS - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
+print(f"STRADDLE AI FIXED - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
 
 while True:
     try:
@@ -195,7 +198,7 @@ while True:
         sym = CONFIG["active_symbol"]
         bid, ask = get_tick(sym)
         if bid <= 0:
-            time.sleep(0.002); continue
+            time.sleep(0.005); continue
         mid = (bid + ask) / 2
 
         if MT5:
@@ -206,36 +209,32 @@ while True:
             except: pass
 
         if CONFIG["running"]:
-            # === 0. NO TRADE - WAIT FOR MOMENTUM, OPEN ONLY IF PRICE ALREADY MOVED IN DIRECTION ===
-            # This is how trade appears in profit: it opens AFTER price moved 0.10, not before
+            # === 0. NO TRADE - WAIT FOR MOMENTUM, 0.2s DELAY AFTER LAST CLOSE SO NO STARTED PILE-UP ===
             if len(trades) == 0:
+                if now_ms - last_close_ms < 200:
+                    time.sleep(0.05); continue
                 if v_mid == 0.0:
                     v_mid = round(mid, 3); v_time = now_ms
                     print(f"VIRTUAL MID {v_mid} - waiting for +0.10 / -0.10 momentum", flush=True)
                 signals["CURRENT"] = {"signal": f"WAIT Mid {v_mid} - need +0.10 for {next_direction}", "strength": 70}
-                # Next in chain is BUY - wait for price to move UP 0.10 from Mid, then BUY - momentum already up
                 if next_direction == "BUY" and ask >= v_mid + ENTRY_MOVE:
-                    lot = next_lot()
-                    ticket, entry = open_market(sym, "BUY", lot)
+                    ticket, entry = open_market(sym, "BUY", LOT)
                     if ticket:
-                        trades.append({"type": "BUY", "entry": entry, "symbol": sym, "lot": lot, "ticket": ticket, "time": now_ms})
+                        trades.append({"type": "BUY", "entry": entry, "symbol": sym, "lot": LOT, "ticket": ticket, "time": now_ms})
                         winner_peak_floating = 0.0
                     v_mid = 0.0
-                # Next in chain is SELL - wait for price to move DOWN 0.10 from Mid, then SELL
                 elif next_direction == "SELL" and bid <= v_mid - ENTRY_MOVE:
-                    lot = next_lot()
-                    ticket, entry = open_market(sym, "SELL", lot)
+                    ticket, entry = open_market(sym, "SELL", LOT)
                     if ticket:
-                        trades.append({"type": "SELL", "entry": entry, "symbol": sym, "lot": lot, "ticket": ticket, "time": now_ms})
+                        trades.append({"type": "SELL", "entry": entry, "symbol": sym, "lot": LOT, "ticket": ticket, "time": now_ms})
                         winner_peak_floating = 0.0
                     v_mid = 0.0
-                # If chain direction never gets momentum in 2s, flip direction and follow new price - never wait for old Mid
                 elif (now_ms - v_time) > 2000:
                     print(f"NO MOMENTUM 2s - flip to {'SELL' if next_direction == 'BUY' else 'BUY'} at new price {round(mid,3)}", flush=True)
                     next_direction = "SELL" if next_direction == "BUY" else "BUY"
                     v_mid = 0.0
 
-            # === 1. 1 TRADE OPEN - NEVER SEE LOSS ===
+            # === 1. 1 TRADE OPEN - FIXED CUT / TRAIL ===
             elif len(trades) == 1:
                 t = trades[0]
                 age = now_ms - t["time"]
@@ -244,23 +243,26 @@ while True:
                     floating = pos[0].profit if pos else 0.0
                 except: floating = 0.0
                 if floating > winner_peak_floating: winner_peak_floating = floating
-                signals["CURRENT"] = {"signal": f"{t['type']} Lot {t['lot']} floating {round(floating,2)} peak {round(winner_peak_floating,2)}", "strength": 90}
-                # EDITED: CUT if still negative after 50ms - loser lives 50ms, phone refresh 500ms, so phone never shows it
-                # Old: floating <= -0.50 after 100ms - phone showed -0.50 red for 0.1s
-                # New: floating < 0.00 after 50ms - any red is cut before phone can show it
-                if age > CUT_TIME_MS and floating < CUT_FLOATING:
-                    print(f">>> NEVER SEE LOSS - CUT {t['type']} floating {round(floating,2)} in {CUT_TIME_MS}ms", flush=True)
+                # FIXED: move measured with same-side price, starts at 0.00, so spread does not trigger cut
+                # BUY: Ask - Entry, SELL: Entry - Bid
+                if t["type"] == "BUY":
+                    move = ask - t["entry"]
+                else:
+                    move = t["entry"] - bid
+                signals["CURRENT"] = {"signal": f"{t['type']} Lot {t['lot']} floating {round(floating,2)} peak {round(winner_peak_floating,2)} move {round(move,3)}", "strength": 90}
+                # FIXED CUT: after 1000ms, if move <= -0.32, close - was 50ms / 0.00, cut every trade, Wins 0
+                if age > CUT_TIME_MS and move <= -CUT_MOVE:
+                    print(f">>> FIXED CUT {t['type']} move={round(move,3)} floating {round(floating,2)} after 1s - real loss", flush=True)
                     if close_trade(t):
                         trades = []
-                        # Flip for next chain link - but v_mid will wait for momentum again, so next opens in profit too
                         next_direction = "SELL" if t["type"] == "BUY" else "BUY"
-                        winner_peak_floating = 0.0; v_mid = 0.0
-                # TRAIL WINNER: close when it gives back 0.50 from peak floating - variable profit, no fixed TP
+                        winner_peak_floating = 0.0; v_mid = 0.0; last_close_ms = now_ms
+                # TRAIL: close when floating gives back 0.50 from peak - variable profit, no fixed TP
                 elif floating > 0.05 and (winner_peak_floating - floating) >= TRAIL_GIVEBACK:
                     print(f">>> TRAIL CLOSE {t['type']} floating {round(floating,2)} peak {round(winner_peak_floating,2)}", flush=True)
                     if close_trade(t):
                         trades = []
                         next_direction = "SELL" if t["type"] == "BUY" else "BUY"
-                        winner_peak_floating = 0.0; v_mid = 0.0
-        time.sleep(0.002)
+                        winner_peak_floating = 0.0; v_mid = 0.0; last_close_ms = now_ms
+        time.sleep(0.005)
     except Exception as e: print(f"Retry {e}", flush=True); time.sleep(0.1)
