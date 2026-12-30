@@ -14,7 +14,10 @@ balance = 0.0; wins = 0; losses = 0; total = 0.0; trades = []
 GRID_DIST = 0.41
 lot_cycle = [0.01, 0.02, 0.03, 0.04, 0.05]
 lot_index = 0
-v_high = 0.0; v_low = 0.0
+# VIRTUAL ONLY - never in MT5 Orders, trades just appear
+v_low = 0.0; v_high = 0.0; v_mid = 0.0; v_time = 0
+pair_lot = 0.01
+has_buy = False; has_sell = False
 signals = {"CURRENT": {"signal": "WAIT", "strength": 0}}
 
 MT5 = None
@@ -105,7 +108,7 @@ def open_market(sym, signal, lot):
         if res and res.retcode == MT5.TRADE_RETCODE_DONE:
             poss = MT5.positions_get(symbol=sym)
             ticket = poss[-1].ticket if poss else res.order
-            print(f">>> VIRTUAL BREAKOUT {signal} Lot {lot} at {price} - just appeared", flush=True)
+            print(f">>> JUST APPEARED {signal} Lot {lot} at {price} - virtual LOW/HIGH touched", flush=True)
             return ticket, price
     except Exception as e: print(f"market {e}", flush=True)
     return None, 0
@@ -113,8 +116,8 @@ def open_market(sym, signal, lot):
 @app.route('/')
 def home():
     return f"""<html><head><meta name='viewport' content='width=device-width, initial-scale=1'></head><body style='background:#0a0a12;color:white;text-align:center;font-family:Arial;padding:15px;margin:0'>
-<h1 style='color:#00ff88;margin:5px'>STRADDLE AI - HIS TRICK</h1>
-<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | NO PENDING - Cut loss in 0.1s, keep winners</div>
+<h1 style='color:#00ff88;margin:5px'>STRADDLE AI - JUST APPEAR</h1>
+<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | NO PENDING - Virtual LOW/HIGH, MARKET on touch</div>
 <div style='font-size:16px;margin:8px'>Trading: <b id='sel' style='color:#00ff88'>{CONFIG['selected']} ({CONFIG['active_symbol']})</b></div>
 <div style='font-size:18px;margin:8px'>Balance: $<span id='b'>0</span> | Profit: $<span id='p'>0</span></div>
 <div style='font-size:14px'>Wins: <span id='w'>0</span> Losses: <span id='l'>0</span></div>
@@ -156,11 +159,10 @@ def start(): CONFIG["running"] = True; return "STARTED"
 def stop(): CONFIG["running"] = False; return "STOPPED"
 @app.route('/toggle')
 def toggle():
-    global v_high, v_low
+    global v_low, v_high, v_mid, has_buy, has_sell
     CONFIG["running"] = not CONFIG["running"]
-    if CONFIG["running"]:
-        v_high = 0.0; v_low = 0.0
-    else:
+    v_low = 0.0; v_high = 0.0; v_mid = 0.0; has_buy = False; has_sell = False
+    if not CONFIG["running"]:
         try:
             if MT5:
                 for o in (MT5.orders_get() or []):
@@ -170,18 +172,18 @@ def toggle():
     return "RUNNING" if CONFIG["running"] else "STOPPED"
 @app.route('/set_symbol')
 def set_symbol():
-    global v_high, v_low
+    global v_low, v_high, v_mid, has_buy, has_sell
     sym = request.args.get("sym", "GOLD")
     if sym in ALL_SYMBOLS:
         CONFIG["selected"] = sym
         CONFIG["active_symbol"] = find_broker_symbol(sym)
-        v_high = 0.0; v_low = 0.0
+        v_low = 0.0; v_high = 0.0; v_mid = 0.0; has_buy = False; has_sell = False
         print(f"SWITCHED TO {sym} -> {CONFIG['active_symbol']}", flush=True)
     return jsonify(CONFIG)
 
 PORT = int(os.environ.get("PORT", 10000))
 threading.Thread(target=lambda: app.run(host="0.0.0.0", port=PORT), daemon=True).start()
-print(f"STRADDLE AI HIS TRICK - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
+print(f"STRADDLE AI JUST APPEAR - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
 
 while True:
     try:
@@ -200,54 +202,83 @@ while True:
             except: pass
 
         if CONFIG["running"]:
-            # === HIS TRICK - SPREAD CATERED + FAST CUT ===
-            # BUY tracked with Ask, SELL tracked with Bid, so move starts at 0.00 on ANY broker, any spread
-            for t in list(trades):
-                try:
-                    age = now_ms - t["time"]
-                    if t["type"] == "BUY":
-                        move = ask - t["entry"]  # same side, starts 0.00
-                    else:
-                        move = t["entry"] - bid  # same side, starts 0.00
-                    should = False; reason = ""
-                    # 1. TRICK: After 100ms, if not in profit, close instantly - before MT5 phone shows red
-                    # This is why his Positions never shows red - losers live 0.1s, winners live 1-2s
-                    if age > 100 and move <= 0.00:
-                        should = True; reason = f"TRICK CUT 0.1s move={round(move,3)} - hidden loss"
-                    # 2. WINNER: Let it grow to +0.41
-                    elif move >= GRID_DIST:
-                        should = True; reason = f"WIN +0.41 move={round(move,3)}"
-                    # 3. SAFETY: If winner turns back after 2s, cut small
-                    elif age > 2000 and move < 0.05:
-                        should = True; reason = f"TIME 2s cut move={round(move,3)}"
-                    if should:
-                        if close_trade(t):
-                            print(f">>> CLOSED {reason}", flush=True)
-                            trades = [x for x in trades if x.get("ticket") != t.get("ticket")]
-                except: pass
+            # === SET VIRTUAL PAIR IF NONE ===
+            if v_low == 0.0 or v_high == 0.0:
+                spread_now = ask - bid
+                v_mid = round(mid, 3)
+                v_low = round(mid - GRID_DIST/2, 3)
+                v_high = round(mid + GRID_DIST/2, 3)
+                pair_lot = next_lot()
+                has_buy = False; has_sell = False
+                v_time = now_ms
+                print(f"VIRTUAL PAIR Mid {v_mid} Low {v_low} High {v_high} Lot {pair_lot} - NO PENDING", flush=True)
+            signals["CURRENT"] = {"signal": f"VIRTUAL LOW {v_low} / HIGH {v_high} - just appear", "strength": 70}
 
-            # === VIRTUAL STRADDLE - NO PENDING, trades just appear ===
-            if len(trades) == 0:
-                if v_high == 0.0 or v_low == 0.0:
-                    spread_now = ask - bid
-                    # Cater spread in levels too, so spread alone does not trigger breakout
-                    v_high = round(mid + GRID_DIST/2 + spread_now/2, 3)
-                    v_low = round(mid - GRID_DIST/2 - spread_now/2, 3)
-                    print(f"VIRTUAL STRADDLE Low {v_low} / High {v_high} Mid {round(mid,3)} Spread {round(spread_now,3)}", flush=True)
-                signals["CURRENT"] = {"signal": f"VIRTUAL {v_low} / {v_high}", "strength": 70}
-                if ask >= v_high:
-                    lot = next_lot()
-                    ticket, entry = open_market(sym, "BUY", lot)
-                    if ticket:
-                        trades.append({"type": "BUY", "entry": entry, "symbol": sym, "lot": lot, "ticket": ticket, "time": now_ms})
-                    v_high = 0.0; v_low = 0.0
-                elif bid <= v_low:
-                    lot = next_lot()
-                    ticket, entry = open_market(sym, "SELL", lot)
-                    if ticket:
-                        trades.append({"type": "SELL", "entry": entry, "symbol": sym, "lot": lot, "ticket": ticket, "time": now_ms})
-                    v_high = 0.0; v_low = 0.0
-                elif abs(mid - (v_high + v_low)/2) > GRID_DIST * 2:
-                    v_high = 0.0; v_low = 0.0
+            # === 1. PRICE TOUCHES VIRTUAL LOW -> MARKET BUY JUST APPEARS ===
+            if not has_buy and bid <= v_low:
+                ticket, entry = open_market(sym, "BUY", pair_lot)
+                if ticket:
+                    trades.append({"type": "BUY", "entry": entry, "symbol": sym, "lot": pair_lot, "ticket": ticket, "time": now_ms})
+                    has_buy = True
+            # === 2. PRICE TOUCHES VIRTUAL HIGH -> MARKET SELL JUST APPEARS ===
+            if not has_sell and ask >= v_high:
+                ticket, entry = open_market(sym, "SELL", pair_lot)
+                if ticket:
+                    trades.append({"type": "SELL", "entry": entry, "symbol": sym, "lot": pair_lot, "ticket": ticket, "time": now_ms})
+                    has_sell = True
+
+            # === 3. IF WE HAVE 2 TRADES - CLOSE BOTH TOGETHER WHEN PRICE BACK IN MIDDLE ===
+            if len(trades) >= 2:
+                net = 0.0
+                for t in trades:
+                    if t["type"] == "BUY":
+                        net += (ask - t["entry"]) * t["lot"] * 100  # spread catered, starts 0.00
+                    else:
+                        net += (t["entry"] - bid) * t["lot"] * 100
+                is_middle = abs(mid - v_mid) < 0.10
+                is_breakout = (mid < v_low - 0.10 or mid > v_high + 0.10)
+                age = now_ms - v_time
+                if (is_middle and net > 0.10) or is_breakout or (age > 2000 and net > 0.10):
+                    print(f">>> CLOSE PAIR net={round(net,2)} middle={is_middle} breakout={is_breakout}", flush=True)
+                    for t in list(trades):
+                        close_trade(t)
+                    trades = []; v_low = 0.0; v_high = 0.0; v_mid = 0.0; has_buy = False; has_sell = False
+                elif age > 5000 and net < -0.20:
+                    print(f">>> CLOSE PAIR TIME 5s net={round(net,2)} - follow new middle", flush=True)
+                    for t in list(trades):
+                        close_trade(t)
+                    trades = []; v_low = 0.0; v_high = 0.0; v_mid = 0.0; has_buy = False; has_sell = False
+
+            # === 4. IF ONLY 1 TRADE AND OTHER SIDE NEVER TOUCHED IN 1s - TRICK CUT ===
+            elif len(trades) == 1:
+                t = trades[0]
+                age = now_ms - t["time"]
+                if t["type"] == "BUY":
+                    move = ask - t["entry"]
+                else:
+                    move = t["entry"] - bid
+                # After 1s, if single is not in profit, close it fast before phone shows red
+                if age > 1000 and move <= 0.00:
+                    print(f">>> SINGLE TRICK CUT 1s move={round(move,3)} - follow new middle", flush=True)
+                    if close_trade(t):
+                        trades = []
+                    v_low = 0.0; v_high = 0.0; v_mid = 0.0; has_buy = False; has_sell = False
+                elif move >= GRID_DIST:
+                    print(f">>> SINGLE WIN +0.41", flush=True)
+                    if close_trade(t):
+                        trades = []
+                    v_low = 0.0; v_high = 0.0; v_mid = 0.0; has_buy = False; has_sell = False
+                # If virtual pair is stale >2s and price moved far, follow new middle
+                elif (now_ms - v_time) > 2000 and abs(mid - v_mid) > 0.20 and age > 2000:
+                    print(f">>> VIRTUAL STALE - follow new middle", flush=True)
+                    if close_trade(t):
+                        trades = []
+                    v_low = 0.0; v_high = 0.0; v_mid = 0.0; has_buy = False; has_sell = False
+
+            # === 5. IF NO TRADES AND VIRTUAL PAIR STALE >2s - FOLLOW NEW MIDDLE ===
+            elif len(trades) == 0:
+                if (now_ms - v_time) > 2000 and abs(mid - v_mid) > 0.20:
+                    print(f">>> VIRTUAL STALE no trades - follow new middle {round(mid,3)}", flush=True)
+                    v_low = 0.0; v_high = 0.0; v_mid = 0.0; has_buy = False; has_sell = False
         time.sleep(0.01)
     except Exception as e: print(f"Retry {e}", flush=True); time.sleep(0.1)
