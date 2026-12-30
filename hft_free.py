@@ -77,7 +77,8 @@ def detect(bid, ask):
     signals["CURRENT"] = {"signal": sig or "WAIT", "strength": 70 if sig else 0}
 
 def calc_lot():
-    moves = list(price_data["CURRENT"]["moves"][-10:])
+    # FIXED: list() first, then [-10:]
+    moves = list(price_data["CURRENT"]["moves"])[-10:]
     if len(moves) < 5: return 0.02
     vol = sum(abs(d) for d in moves) / len(moves)
     if vol == 0: return 0.02
@@ -163,7 +164,8 @@ while True:
                 elif t.get("be_hit") and floating <= 0.2: should = True; reason = "BE lock"
                 elif now_ms - t["time"] > 8000: should = True; reason = "TIME 8s"
                 else:
-                    moves = list(price_data["CURRENT"]["moves"][-2:])
+                    # FIXED: list() first, then [-2:]
+                    moves = list(price_data["CURRENT"]["moves"])[-2:]
                     if len(moves) == 2:
                         if t["type"] == "BUY" and all(d < 0 for d in moves) and floating > 0: should = True; reason = "REVERSAL"
                         if t["type"] == "SELL" and all(d > 0 for d in moves) and floating > 0: should = True; reason = "REVERSAL"
