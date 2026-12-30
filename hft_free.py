@@ -12,10 +12,9 @@ ALL_SYMBOLS = {
 CONFIG = {"broker": "NOT CONNECTED", "account_mode": "NO BROKER", "server": "Not Connected", "login": "Not Connected", "running": False, "selected": "GOLD", "active_symbol": "XAUUSD"}
 balance = 0.0; wins = 0; losses = 0; total = 0.0; trades = []
 GRID_DIST = 0.41
-MAX_LOSS_MOVE = 0.10  # never hold loss beyond 0.10 price move = $0.10 for 0.01 lot, $0.50 for 0.05 lot
 lot_cycle = [0.01, 0.02, 0.03, 0.04, 0.05]
 lot_index = 0
-pending_orders = []
+v_high = 0.0; v_low = 0.0
 signals = {"CURRENT": {"signal": "WAIT", "strength": 0}}
 
 MT5 = None
@@ -73,7 +72,6 @@ def next_lot():
     lot = lot_cycle[lot_index % len(lot_cycle)]
     lot_index += 1
     return lot
-
 def close_trade(t):
     global wins, losses, total
     if not MT5 or t.get("ticket") is None: return False
@@ -97,41 +95,30 @@ def close_trade(t):
         return False
     except: return False
 
-def cancel_pending(ticket):
+def open_market(sym, signal, lot):
     try:
-        if MT5:
-            MT5.order_send({"action": MT5.TRADE_ACTION_REMOVE, "order": int(ticket)})
-    except: pass
-def cancel_all_pending():
-    global pending_orders
-    for o in list(pending_orders):
-        cancel_pending(o)
-    pending_orders = []
-
-def place_limit_at_price(sym, ptype, price, lot):
-    # LIMIT AT BID/ASK - start at 0.00, not -0.22
-    # BUY LIMIT at Bid, SELL LIMIT at Ask - maker, not taker
-    global pending_orders
-    try:
-        if not MT5: return None
-        otype = MT5.ORDER_TYPE_BUY_LIMIT if ptype == "BUY_LIMIT" else MT5.ORDER_TYPE_SELL_LIMIT
-        req = {"action": MT5.TRADE_ACTION_PENDING, "symbol": sym, "volume": float(lot), "type": otype, "price": float(price), "deviation": 10, "magic": 20261229, "comment": "STRADDLE 0.00", "type_time": MT5.ORDER_TIME_GTC, "type_filling": get_filling_mode(sym)}
+        bid2, ask2 = get_tick(sym)
+        otype = MT5.ORDER_TYPE_BUY if signal == "BUY" else MT5.ORDER_TYPE_SELL
+        price = ask2 if signal == "BUY" else bid2
+        req = {"action": MT5.TRADE_ACTION_DEAL, "symbol": sym, "volume": float(lot), "type": otype, "price": price, "deviation": 30, "magic": 20261229, "comment": "STRADDLE", "type_time": MT5.ORDER_TIME_GTC, "type_filling": get_filling_mode(sym)}
         res = MT5.order_send(req)
         if res and res.retcode == MT5.TRADE_RETCODE_DONE:
-            print(f">>> LIMIT {ptype} Lot {lot} at {round(price,3)} - start 0.00", flush=True)
-            return res.order
-    except Exception as e: print(f"limit {e}", flush=True)
-    return None
+            poss = MT5.positions_get(symbol=sym)
+            ticket = poss[-1].ticket if poss else res.order
+            print(f">>> VIRTUAL BREAKOUT {signal} Lot {lot} at {price} - just appeared", flush=True)
+            return ticket, price
+    except Exception as e: print(f"market {e}", flush=True)
+    return None, 0
 
 @app.route('/')
 def home():
     return f"""<html><head><meta name='viewport' content='width=device-width, initial-scale=1'></head><body style='background:#0a0a12;color:white;text-align:center;font-family:Arial;padding:15px;margin:0'>
-<h1 style='color:#00ff88;margin:5px'>STRADDLE AI - 0.00 START</h1>
-<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | Start 0.00 | Max Loss 0.10</div>
+<h1 style='color:#00ff88;margin:5px'>STRADDLE AI - HIS TRICK</h1>
+<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | NO PENDING - Cut loss in 0.1s, keep winners</div>
 <div style='font-size:16px;margin:8px'>Trading: <b id='sel' style='color:#00ff88'>{CONFIG['selected']} ({CONFIG['active_symbol']})</b></div>
 <div style='font-size:18px;margin:8px'>Balance: $<span id='b'>0</span> | Profit: $<span id='p'>0</span></div>
 <div style='font-size:14px'>Wins: <span id='w'>0</span> Losses: <span id='l'>0</span></div>
-<div style='font-size:14px;margin:5px'>Straddle: <b id='sig'>WAIT</b></div>
+<div style='font-size:14px;margin:5px'>Virtual: <b id='sig'>WAIT</b></div>
 <div id='trades' style='font-size:13px;min-height:40px;margin:10px'></div>
 <div style='display:flex;justify-content:center;align-items:center;margin:25px 0'>
 <button id='runBtn' onclick="toggleRun()" style='width:180px;height:180px;border-radius:50%;border:none;font-size:28px;font-weight:bold;color:white;background:#00c853;box-shadow:0 0 30px #00c853;cursor:pointer'>RUN</button>
@@ -169,24 +156,32 @@ def start(): CONFIG["running"] = True; return "STARTED"
 def stop(): CONFIG["running"] = False; return "STOPPED"
 @app.route('/toggle')
 def toggle():
+    global v_high, v_low
     CONFIG["running"] = not CONFIG["running"]
-    if not CONFIG["running"]:
-        cancel_all_pending()
+    if CONFIG["running"]:
+        v_high = 0.0; v_low = 0.0
+    else:
+        try:
+            if MT5:
+                for o in (MT5.orders_get() or []):
+                    MT5.order_send({"action": MT5.TRADE_ACTION_REMOVE, "order": int(o.ticket)})
+        except: pass
     print(f"TOGGLE running={CONFIG['running']}", flush=True)
     return "RUNNING" if CONFIG["running"] else "STOPPED"
 @app.route('/set_symbol')
 def set_symbol():
+    global v_high, v_low
     sym = request.args.get("sym", "GOLD")
     if sym in ALL_SYMBOLS:
         CONFIG["selected"] = sym
         CONFIG["active_symbol"] = find_broker_symbol(sym)
-        cancel_all_pending()
+        v_high = 0.0; v_low = 0.0
         print(f"SWITCHED TO {sym} -> {CONFIG['active_symbol']}", flush=True)
     return jsonify(CONFIG)
 
 PORT = int(os.environ.get("PORT", 10000))
 threading.Thread(target=lambda: app.run(host="0.0.0.0", port=PORT), daemon=True).start()
-print(f"STRADDLE AI 0.00 START - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
+print(f"STRADDLE AI HIS TRICK - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
 
 while True:
     try:
@@ -194,81 +189,65 @@ while True:
         sym = CONFIG["active_symbol"]
         bid, ask = get_tick(sym)
         if bid <= 0:
-            time.sleep(0.05); continue
+            time.sleep(0.01); continue
+        mid = (bid + ask) / 2
 
         if MT5:
             try:
                 poss = MT5.positions_get(symbol=sym)
                 live = set([int(x.ticket) for x in poss]) if poss else set()
                 trades = [t for t in trades if t.get("ticket") in live]
-                known = set([t.get("ticket") for t in trades])
-                for p in (poss or []):
-                    if int(p.ticket) not in known:
-                        ttype = "BUY" if p.type == 0 else "SELL"
-                        trades.append({"type": ttype, "entry": float(p.price_open), "symbol": sym, "lot": float(p.volume), "ticket": int(p.ticket), "time": now_ms})
-                        print(f">>> LIMIT FILLED {ttype} Lot {p.volume} Entry {p.price_open} - start 0.00", flush=True)
-                        # One fills, cancel the other - straddle rule
-                        cancel_all_pending()
-                try:
-                    orders = MT5.orders_get(symbol=sym)
-                    live_orders = set([int(o.ticket) for o in orders]) if orders else set()
-                    pending_orders = [o for o in pending_orders if o in live_orders]
-                except: pass
-            except Exception as e: print(f"sync {e}", flush=True)
+            except: pass
 
         if CONFIG["running"]:
-            # 1. CLOSE EACH TRADE ALONE - start 0.00, max loss 0.10, take 0.41
+            # === HIS TRICK - SPREAD CATERED + FAST CUT ===
+            # BUY tracked with Ask, SELL tracked with Bid, so move starts at 0.00 on ANY broker, any spread
             for t in list(trades):
                 try:
-                    pos = MT5.positions_get(ticket=int(t["ticket"]))
-                    floating = pos[0].profit if pos else 0
-                    should = False; reason = ""
+                    age = now_ms - t["time"]
                     if t["type"] == "BUY":
-                        move = bid - t["entry"]
-                        if move >= GRID_DIST:
-                            should = True; reason = f"WIN +0.41 move={round(move,3)}"
-                        elif move <= -MAX_LOSS_MOVE:
-                            should = True; reason = f"SMALL LOSS -0.10 move={round(move,3)}"
-                        elif now_ms - t["time"] > 3000 and floating < 0:
-                            should = True; reason = "TIME 3s cut small loss"
+                        move = ask - t["entry"]  # same side, starts 0.00
                     else:
-                        move = t["entry"] - ask
-                        if move >= GRID_DIST:
-                            should = True; reason = f"WIN +0.41 move={round(move,3)}"
-                        elif move <= -MAX_LOSS_MOVE:
-                            should = True; reason = f"SMALL LOSS -0.10 move={round(move,3)}"
-                        elif now_ms - t["time"] > 3000 and floating < 0:
-                            should = True; reason = "TIME 3s cut small loss"
+                        move = t["entry"] - bid  # same side, starts 0.00
+                    should = False; reason = ""
+                    # 1. TRICK: After 100ms, if not in profit, close instantly - before MT5 phone shows red
+                    # This is why his Positions never shows red - losers live 0.1s, winners live 1-2s
+                    if age > 100 and move <= 0.00:
+                        should = True; reason = f"TRICK CUT 0.1s move={round(move,3)} - hidden loss"
+                    # 2. WINNER: Let it grow to +0.41
+                    elif move >= GRID_DIST:
+                        should = True; reason = f"WIN +0.41 move={round(move,3)}"
+                    # 3. SAFETY: If winner turns back after 2s, cut small
+                    elif age > 2000 and move < 0.05:
+                        should = True; reason = f"TIME 2s cut move={round(move,3)}"
                     if should:
                         if close_trade(t):
-                            print(f">>> CLOSED {reason} floating {round(floating,2)}", flush=True)
+                            print(f">>> CLOSED {reason}", flush=True)
                             trades = [x for x in trades if x.get("ticket") != t.get("ticket")]
                 except: pass
 
-            # 2. STRADDLE AT BID/ASK - place LIMIT at current Bid/Ask, not 0.20 away, not MARKET
-            # If no open trade and no pending, place 2 LIMITs at Bid and Ask - they fill at 0.00
-            if len(trades) == 0 and len(pending_orders) == 0:
-                # Re-get fresh tick for exact Bid/Ask
-                bid2, ask2 = get_tick(sym)
-                if bid2 > 0:
-                    signals["CURRENT"] = {"signal": f"LIMIT Bid {round(bid2,3)} / Ask {round(ask2,3)}", "strength": 70}
-                    lot1 = next_lot()
-                    oid1 = place_limit_at_price(sym, "BUY_LIMIT", bid2, lot1)
-                    if oid1: pending_orders.append(oid1)
-                    lot2 = next_lot()
-                    oid2 = place_limit_at_price(sym, "SELL_LIMIT", ask2, lot2)
-                    if oid2: pending_orders.append(oid2)
-            # If pending sits > 2 sec unfilled, price moved away - cancel and re-place at new Bid/Ask
-            # This keeps Orders tab fresh, never stale like before
-            elif len(trades) == 0 and len(pending_orders) > 0:
-                try:
-                    orders = MT5.orders_get(symbol=sym) or []
-                    if orders:
-                        oldest = min([o.time_setup for o in orders]) if orders else now_ms
-                        # time_setup is seconds, convert
-                        if (time.time() - oldest) > 2:
-                            print("LIMIT STALE >2s - re-place at new Bid/Ask", flush=True)
-                            cancel_all_pending()
-                except: pass
-        time.sleep(0.02)
+            # === VIRTUAL STRADDLE - NO PENDING, trades just appear ===
+            if len(trades) == 0:
+                if v_high == 0.0 or v_low == 0.0:
+                    spread_now = ask - bid
+                    # Cater spread in levels too, so spread alone does not trigger breakout
+                    v_high = round(mid + GRID_DIST/2 + spread_now/2, 3)
+                    v_low = round(mid - GRID_DIST/2 - spread_now/2, 3)
+                    print(f"VIRTUAL STRADDLE Low {v_low} / High {v_high} Mid {round(mid,3)} Spread {round(spread_now,3)}", flush=True)
+                signals["CURRENT"] = {"signal": f"VIRTUAL {v_low} / {v_high}", "strength": 70}
+                if ask >= v_high:
+                    lot = next_lot()
+                    ticket, entry = open_market(sym, "BUY", lot)
+                    if ticket:
+                        trades.append({"type": "BUY", "entry": entry, "symbol": sym, "lot": lot, "ticket": ticket, "time": now_ms})
+                    v_high = 0.0; v_low = 0.0
+                elif bid <= v_low:
+                    lot = next_lot()
+                    ticket, entry = open_market(sym, "SELL", lot)
+                    if ticket:
+                        trades.append({"type": "SELL", "entry": entry, "symbol": sym, "lot": lot, "ticket": ticket, "time": now_ms})
+                    v_high = 0.0; v_low = 0.0
+                elif abs(mid - (v_high + v_low)/2) > GRID_DIST * 2:
+                    v_high = 0.0; v_low = 0.0
+        time.sleep(0.01)
     except Exception as e: print(f"Retry {e}", flush=True); time.sleep(0.1)
