@@ -71,13 +71,25 @@ def detect(bid, ask):
     pd = price_data["CURRENT"]; mid = (bid + ask) / 2
     if pd["last_price"] > 0 and mid != pd["last_price"]: pd["moves"].append(mid - pd["last_price"])
     pd["last_price"] = mid; moves = list(pd["moves"])
-    if len(moves) < 3: signals["CURRENT"] = {"signal": "WAIT", "strength": 0}; return
-    last3 = moves[-3:]
-    sig = "BUY" if all(d > 0 for d in last3) else "SELL" if all(d < 0 for d in last3) else None
+    if len(moves) < 4: signals["CURRENT"] = {"signal": "WAIT", "strength": 0}; return
+    last4 = moves[-4:]
+    sig = None
+    # REVERSAL ENTRY - FIXED: buy at bottom, sell at top, NOT chase
+    # DOWN DOWN DOWN UP = bottom formed -> BUY
+    if last4[0] < 0 and last4[1] < 0 and last4[2] < 0 and last4[3] > 0:
+        sig = "BUY"
+    # UP UP UP DOWN = top formed -> SELL
+    elif last4[0] > 0 and last4[1] > 0 and last4[2] > 0 and last4[3] < 0:
+        sig = "SELL"
+    # Small dip: DOWN DOWN UP = BUY
+    elif last4[1] < 0 and last4[2] < 0 and last4[3] > 0:
+        sig = "BUY"
+    # Small top: UP UP DOWN = SELL
+    elif last4[1] > 0 and last4[2] > 0 and last4[3] < 0:
+        sig = "SELL"
     signals["CURRENT"] = {"signal": sig or "WAIT", "strength": 70 if sig else 0}
 
 def calc_lot():
-    # FIXED: list() first, then [-10:]
     moves = list(price_data["CURRENT"]["moves"])[-10:]
     if len(moves) < 5: return 0.02
     vol = sum(abs(d) for d in moves) / len(moves)
@@ -164,7 +176,6 @@ while True:
                 elif t.get("be_hit") and floating <= 0.2: should = True; reason = "BE lock"
                 elif now_ms - t["time"] > 8000: should = True; reason = "TIME 8s"
                 else:
-                    # FIXED: list() first, then [-2:]
                     moves = list(price_data["CURRENT"]["moves"])[-2:]
                     if len(moves) == 2:
                         if t["type"] == "BUY" and all(d < 0 for d in moves) and floating > 0: should = True; reason = "REVERSAL"
