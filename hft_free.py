@@ -4,8 +4,8 @@ from collections import deque
 app = Flask(__name__)
 
 SYMBOLS = {
-    "BTCUSD": {"binance": "BTCUSDT", "label": "Bitcoin", "pip": 1.0, "tp": 3.0, "sl": 2.0},
-    "XAUUSD": {"binance": "PAXGUSDT", "label": "Gold", "pip": 0.1, "tp": 0.3, "sl": 0.2},
+    "BTCUSD": {"binance": "BTCUSDT", "label": "Bitcoin", "pip": 1.0, "tp": 10.0, "sl": 5.0},
+    "XAUUSD": {"binance": "PAXGUSDT", "label": "Gold", "pip": 0.1, "tp": 1.0, "sl": 0.5},
 }
 CONFIG = {"bot_name":"NEXUS OMEGA","broker":"NOT CONNECTED","account_type":"-","account_mode":"NO BROKER","server":"Not Connected","login":"Not Connected","symbol":"BTCUSD","running":False,"lot":0.01,"max_open":6,"trade_mode":"BOTH","min_real":50}
 balance=0.0; wins=0; losses=0; total=0.0
@@ -34,7 +34,7 @@ def backtest_history():
             r=requests.get(f"https://data-api.binance.vision/api/v3/klines?symbol={bsym}&interval=1s&limit=500",timeout=5)
             closes=[float(x[4]) for x in r.json()]
             pip=cfg["pip"]; tp=cfg["tp"]*pip; sl=cfg["sl"]*pip
-            for i in range(5, len(closes)-35):
+            for i in range(5, len(closes)-65):
                 last5=closes[i-5:i]
                 diffs=[last5[j+1]-last5[j] for j in range(4)]
                 is_pred=all(d>0 for d in diffs) or all(d<0 for d in diffs)
@@ -45,7 +45,7 @@ def backtest_history():
                 if not sig: continue
                 entry=closes[i]
                 win=None
-                for k in range(i+1, min(i+31, len(closes))):
+                for k in range(i+1, min(i+61, len(closes))):
                     p=closes[k]
                     if sig=="BUY":
                         if p>=entry+tp: win=True; break
@@ -152,10 +152,8 @@ def detect_omega(sym, bid, ask, now_ms):
         last5=moves[-5:]
         if all(d>0 for d in last5) or all(d<0 for d in last5):
             strength=85; is_pred=True
-    # FIXED: Always use BASE for decision - PRED never blocks BASE
     key="BASE"
     rc=real_conf(key)
-    # FIXED: No data = ALLOW, only block if proven <50%
     allowed = (rc is None or rc>=CONFIG["min_real"])
     if signal:
         signals[sym]={"signal":signal if allowed else "SKIP","strength":strength,"real_conf":rc,"pred":is_pred,"updated":now_ms,"key":key,"allowed":allowed}
@@ -184,7 +182,7 @@ def close_trade(t, close_price):
             key="PRED" if t.get("pred") else "BASE"
             daily_stats[key]["total"]+=1
             if is_win: daily_stats[key]["wins"]+=1
-            print(f"LEARN LIVE {key}: {daily_stats[key]['wins']}/{daily_stats[key]['total']} + HIST = Real BASE {real_conf('BASE')}%",flush=True)
+            print(f"LEARN LIVE {key}: {daily_stats[key]['wins']}/{daily_stats[key]['total']} + HIST = Real BASE {real_conf('BASE')}% Profit={round(profit,2)}",flush=True)
             return True
         return False
     except Exception as e:
@@ -195,10 +193,10 @@ def home():
     return f"""
     <html><body style='background:#0a0a12;color:white;text-align:center;font-family:Arial;padding:15px'>
     <h1 style='color:#00ff88'>NEXUS OMEGA - REAL</h1>
-    <div>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | Max Open: 6 | NO LOSING PATTERNS - Min Real 50%</div>
+    <div>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | Max Open: 6 | TP BTC $10 / Gold $1.00 | Trail after $1</div>
     <div id='runState' style='font-size:24px;color:#ff3333;margin:10px'>STOPPED</div>
     <div style='font-size:18px'>Balance: $<span id='b'>0</span> | Wins: <span id='w'>0</span> Losses: <span id='l'>0</span> | Open: <span id='open'>0</span>/6</div>
-    <div style='background:#1a1a2e;border-radius:10px;padding:10px;margin:10px'>REAL (History+Today): BASE <b id='baseReal'>-</b> | PREDATOR <b id='predReal'>-</b><br><span style='font-size:12px;color:#aaa'>Only trades if BASE Real >= 50% - PRED never blocks</span></div>
+    <div style='background:#1a1a2e;border-radius:10px;padding:10px;margin:10px'>REAL (History+Today): BASE <b id='baseReal'>-</b> | PREDATOR <b id='predReal'>-</b><br><span style='font-size:12px;color:#aaa'>Only trades if BASE Real >= 50%</span></div>
     <div>Trading: <b id='mode'>BOTH - AUTO SWITCH</b></div>
     <div style='display:flex;justify-content:center;gap:10px;margin:15px'>
       <div style='background:#1a1a2e;border-radius:15px;padding:15px;width:45%'><b>BTC SIGNAL</b><div id='btcSig' style='font-size:24px'>WAIT</div><div id='btcStrength'>Strength 0</div><div id='btcReal' style='color:#00ff88'>Real: -</div><div id='btcLot'>Lot: 0.01</div></div>
@@ -235,7 +233,7 @@ def set_mode():
 
 PORT=int(os.environ.get("PORT",10000))
 threading.Thread(target=lambda: app.run(host="0.0.0.0",port=PORT),daemon=True).start()
-print("NEXUS OMEGA - FULL FIXED - MIN 50% - BASE ONLY",flush=True)
+print("NEXUS OMEGA - TRAIL AFTER $1 - FAST",flush=True)
 
 last_trade_time={sym:0 for sym in SYMBOLS}
 while True:
@@ -257,17 +255,18 @@ while True:
                 pip=SYMBOLS.get(sym,{"pip":1.0})["pip"]
                 tp_dist=t["tp_pips"]*pip; sl_dist=t["sl_pips"]*pip
                 should=False
+                # FIXED: Trail after $1 price move (1 pip), lock $0.50 - FAST
                 if t["type"]=="BUY":
                     if p>=t["entry"]+tp_dist: should=True
                     if p<=t["entry"]-sl_dist: should=True
-                    if p>=t["entry"]+pip*1.5 and t.get("sl") is None: t["sl"]=t["entry"]+pip*0.5
+                    if p>=t["entry"]+pip*1.0 and t.get("sl") is None: t["sl"]=t["entry"]+pip*0.5
                     if t.get("sl") and p<=t["sl"]: should=True
                 else:
                     if p<=t["entry"]-tp_dist: should=True
                     if p>=t["entry"]+sl_dist: should=True
-                    if p<=t["entry"]-pip*1.5 and t.get("sl") is None: t["sl"]=t["entry"]-pip*0.5
+                    if p<=t["entry"]-pip*1.0 and t.get("sl") is None: t["sl"]=t["entry"]-pip*0.5
                     if t.get("sl") and p>=t["sl"]: should=True
-                if now_ms-t["time"]>3000: should=True
+                if now_ms-t["time"]>60000: should=True
                 if should:
                     if close_trade(t,p): print(f">>> CLOSED {t['type']} {sym} @ {p}",flush=True)
                     else: still.append(t)
@@ -312,7 +311,7 @@ while True:
                     entry=ask2 if signal=="BUY" else bid2
                     trades.append({"type":signal,"entry":entry,"symbol":sym,"lot":lot,"ticket":ticket,"time":now_ms,"tp_pips":tp_pips,"sl_pips":sl_pips,"sl":None,"pred":is_pred})
                     last_trade_time[sym]=now_ms
-                    print(f">>> OMEGA REAL {sym} {signal} @ {entry} Lot {lot} Strength={strength} Real={sig.get('real_conf')}%",flush=True)
+                    print(f">>> OMEGA REAL {sym} {signal} @ {entry} Lot {lot} Strength={strength} Real={sig.get('real_conf')}% TP={tp_pips} SL={sl_pips}",flush=True)
         time.sleep(0.05)
     except Exception as e:
         print(f"Retry {e}",flush=True); time.sleep(0.1)
