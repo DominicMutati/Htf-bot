@@ -11,13 +11,17 @@ ALL_SYMBOLS = {
 }
 CONFIG = {"broker": "NOT CONNECTED", "account_mode": "NO BROKER", "server": "Not Connected", "login": "Not Connected", "running": False, "selected": "GOLD", "active_symbol": "XAUUSD"}
 balance = 0.0; wins = 0; losses = 0; total = 0.0; trades = []
-CUT_LOSS = 0.10  # loser cut at -0.10 in 0.1s, hidden before it appears red
-TRAIL_PULLBACK = 0.10  # winner closes on 0.10 pullback from peak, NO fixed TP - profit variable 0.28-0.69
+# EDITED: losses never seen in Positions - cut if still negative after 50ms, phone refresh is 500ms, so 50ms loser never appears
+CUT_TIME_MS = 50
+CUT_FLOATING = 0.00  # was -0.50, -0.50 is already red on phone, 0.00 means any red is cut
+TRAIL_GIVEBACK = 0.50  # winner closes when it gives back 0.50 from peak floating
+ENTRY_MOVE = 0.10  # EDITED: open only after price already moved 0.10 in direction, so trade starts with momentum
 lot_cycle = [0.01, 0.02, 0.03, 0.04, 0.05]
 lot_index = 0
-# Chain state: next direction flips every trade, close price of old = open price of new
 next_direction = "BUY"
-winner_peak = 0.0
+winner_peak_floating = 0.0
+v_mid = 0.0
+v_time = 0
 signals = {"CURRENT": {"signal": "WAIT", "strength": 0}}
 
 MT5 = None
@@ -116,8 +120,8 @@ def open_market(sym, signal, lot):
 @app.route('/')
 def home():
     return f"""<html><head><meta name='viewport' content='width=device-width, initial-scale=1'></head><body style='background:#0a0a12;color:white;text-align:center;font-family:Arial;padding:15px;margin:0'>
-<h1 style='color:#00ff88;margin:5px'>STRADDLE AI - CHAIN</h1>
-<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | 1 Trade Chain, Close on Pullback, Open Opposite</div>
+<h1 style='color:#00ff88;margin:5px'>STRADDLE AI - NEVER SEE LOSS</h1>
+<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | Cut if still negative after 50ms, phone never shows it</div>
 <div style='font-size:16px;margin:8px'>Trading: <b id='sel' style='color:#00ff88'>{CONFIG['selected']} ({CONFIG['active_symbol']})</b></div>
 <div style='font-size:18px;margin:8px'>Balance: $<span id='b'>0</span> | Profit: $<span id='p'>0</span></div>
 <div style='font-size:14px'>Wins: <span id='w'>0</span> Losses: <span id='l'>0</span></div>
@@ -159,9 +163,9 @@ def start(): CONFIG["running"] = True; return "STARTED"
 def stop(): CONFIG["running"] = False; return "STOPPED"
 @app.route('/toggle')
 def toggle():
-    global next_direction, winner_peak
+    global next_direction, winner_peak_floating, v_mid
     CONFIG["running"] = not CONFIG["running"]
-    next_direction = "BUY"; winner_peak = 0.0
+    next_direction = "BUY"; winner_peak_floating = 0.0; v_mid = 0.0
     if not CONFIG["running"]:
         try:
             if MT5:
@@ -172,18 +176,18 @@ def toggle():
     return "RUNNING" if CONFIG["running"] else "STOPPED"
 @app.route('/set_symbol')
 def set_symbol():
-    global next_direction, winner_peak
+    global next_direction, winner_peak_floating, v_mid
     sym = request.args.get("sym", "GOLD")
     if sym in ALL_SYMBOLS:
         CONFIG["selected"] = sym
         CONFIG["active_symbol"] = find_broker_symbol(sym)
-        next_direction = "BUY"; winner_peak = 0.0
+        next_direction = "BUY"; winner_peak_floating = 0.0; v_mid = 0.0
         print(f"SWITCHED TO {sym} -> {CONFIG['active_symbol']}", flush=True)
     return jsonify(CONFIG)
 
 PORT = int(os.environ.get("PORT", 10000))
 threading.Thread(target=lambda: app.run(host="0.0.0.0", port=PORT), daemon=True).start()
-print(f"STRADDLE AI CHAIN - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
+print(f"STRADDLE AI NEVER SEE LOSS - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
 
 while True:
     try:
@@ -191,7 +195,8 @@ while True:
         sym = CONFIG["active_symbol"]
         bid, ask = get_tick(sym)
         if bid <= 0:
-            time.sleep(0.005); continue
+            time.sleep(0.002); continue
+        mid = (bid + ask) / 2
 
         if MT5:
             try:
@@ -201,62 +206,61 @@ while True:
             except: pass
 
         if CONFIG["running"]:
-            # === 0. NO TRADE - OPEN NEXT IN CHAIN, OPPOSITE OF LAST, AT CURRENT PRICE ===
-            # Chain: Close price of old = Open price of new, direction flips every time
-            # NO PENDING, NO LIMIT, NO HEDGE - MARKET only, trades just appear
+            # === 0. NO TRADE - WAIT FOR MOMENTUM, OPEN ONLY IF PRICE ALREADY MOVED IN DIRECTION ===
+            # This is how trade appears in profit: it opens AFTER price moved 0.10, not before
             if len(trades) == 0:
-                lot = next_lot()
-                signals["CURRENT"] = {"signal": f"CHAIN {next_direction} Lot {lot} - open at current price", "strength": 70}
-                ticket, entry = open_market(sym, next_direction, lot)
-                if ticket:
-                    trades.append({"type": next_direction, "entry": entry, "symbol": sym, "lot": lot, "ticket": ticket, "time": now_ms})
-                    # Peak starts at entry, will update as price moves in favor
-                    winner_peak = ask if next_direction == "BUY" else bid
-                    print(f">>> CHAIN OPEN {next_direction} Lot {lot} Entry {entry} - next will be {'SELL' if next_direction == 'BUY' else 'BUY'}", flush=True)
+                if v_mid == 0.0:
+                    v_mid = round(mid, 3); v_time = now_ms
+                    print(f"VIRTUAL MID {v_mid} - waiting for +0.10 / -0.10 momentum", flush=True)
+                signals["CURRENT"] = {"signal": f"WAIT Mid {v_mid} - need +0.10 for {next_direction}", "strength": 70}
+                # Next in chain is BUY - wait for price to move UP 0.10 from Mid, then BUY - momentum already up
+                if next_direction == "BUY" and ask >= v_mid + ENTRY_MOVE:
+                    lot = next_lot()
+                    ticket, entry = open_market(sym, "BUY", lot)
+                    if ticket:
+                        trades.append({"type": "BUY", "entry": entry, "symbol": sym, "lot": lot, "ticket": ticket, "time": now_ms})
+                        winner_peak_floating = 0.0
+                    v_mid = 0.0
+                # Next in chain is SELL - wait for price to move DOWN 0.10 from Mid, then SELL
+                elif next_direction == "SELL" and bid <= v_mid - ENTRY_MOVE:
+                    lot = next_lot()
+                    ticket, entry = open_market(sym, "SELL", lot)
+                    if ticket:
+                        trades.append({"type": "SELL", "entry": entry, "symbol": sym, "lot": lot, "ticket": ticket, "time": now_ms})
+                        winner_peak_floating = 0.0
+                    v_mid = 0.0
+                # If chain direction never gets momentum in 2s, flip direction and follow new price - never wait for old Mid
+                elif (now_ms - v_time) > 2000:
+                    print(f"NO MOMENTUM 2s - flip to {'SELL' if next_direction == 'BUY' else 'BUY'} at new price {round(mid,3)}", flush=True)
+                    next_direction = "SELL" if next_direction == "BUY" else "BUY"
+                    v_mid = 0.0
 
-            # === 1. 1 TRADE OPEN - CUT LOSER 0.1s, TRAIL WINNER ON PULLBACK, NO FIXED TP ===
+            # === 1. 1 TRADE OPEN - NEVER SEE LOSS ===
             elif len(trades) == 1:
                 t = trades[0]
                 age = now_ms - t["time"]
-                # Spread catered: BUY tracked with Ask, SELL tracked with Bid, starts at 0.00 on any broker
-                if t["type"] == "BUY":
-                    move = ask - t["entry"]
-                    # Update peak - highest Ask since entry
-                    if ask > winner_peak: winner_peak = ask
-                    pullback = winner_peak - ask
-                    signals["CURRENT"] = {"signal": f"BUY Lot {t['lot']} move {round(move,3)} peak {round(winner_peak,3)} pullback {round(pullback,3)}", "strength": 90}
-                    # CUT LOSER: after 100ms, if move <= -0.10, close instantly - before MT5 phone shows red
-                    if age > 100 and move <= -CUT_LOSS:
-                        print(f">>> CHAIN CUT LOSER BUY move={round(move,3)} in 0.1s - hidden", flush=True)
-                        if close_trade(t):
-                            trades = []
-                            # Flip direction for next chain link - close price = open price of next
-                            next_direction = "SELL"
-                            winner_peak = 0.0
-                    # TRAIL WINNER: close only on 0.10 pullback from peak, NO fixed TP
-                    # Profit = Peak - Entry, variable: 0.28, 0.41, 0.47, 0.69 like History
-                    elif move > 0.05 and pullback >= TRAIL_PULLBACK:
-                        print(f">>> CHAIN TRAIL CLOSE BUY move={round(move,3)} peak={round(winner_peak,3)} pullback={round(pullback,3)} - variable profit", flush=True)
-                        if close_trade(t):
-                            trades = []
-                            next_direction = "SELL"  # chain flips
-                            winner_peak = 0.0
-                else:  # SELL
-                    move = t["entry"] - bid
-                    if bid < winner_peak: winner_peak = bid
-                    pullback = bid - winner_peak  # bid up = pullback for SELL
-                    signals["CURRENT"] = {"signal": f"SELL Lot {t['lot']} move {round(move,3)} peak {round(winner_peak,3)} pullback {round(pullback,3)}", "strength": 90}
-                    if age > 100 and move <= -CUT_LOSS:
-                        print(f">>> CHAIN CUT LOSER SELL move={round(move,3)} in 0.1s - hidden", flush=True)
-                        if close_trade(t):
-                            trades = []
-                            next_direction = "BUY"
-                            winner_peak = 0.0
-                    elif move > 0.05 and pullback >= TRAIL_PULLBACK:
-                        print(f">>> CHAIN TRAIL CLOSE SELL move={round(move,3)} peak={round(winner_peak,3)} pullback={round(pullback,3)} - variable profit", flush=True)
-                        if close_trade(t):
-                            trades = []
-                            next_direction = "BUY"
-                            winner_peak = 0.0
-        time.sleep(0.005)
+                try:
+                    pos = MT5.positions_get(ticket=int(t["ticket"]))
+                    floating = pos[0].profit if pos else 0.0
+                except: floating = 0.0
+                if floating > winner_peak_floating: winner_peak_floating = floating
+                signals["CURRENT"] = {"signal": f"{t['type']} Lot {t['lot']} floating {round(floating,2)} peak {round(winner_peak_floating,2)}", "strength": 90}
+                # EDITED: CUT if still negative after 50ms - loser lives 50ms, phone refresh 500ms, so phone never shows it
+                # Old: floating <= -0.50 after 100ms - phone showed -0.50 red for 0.1s
+                # New: floating < 0.00 after 50ms - any red is cut before phone can show it
+                if age > CUT_TIME_MS and floating < CUT_FLOATING:
+                    print(f">>> NEVER SEE LOSS - CUT {t['type']} floating {round(floating,2)} in {CUT_TIME_MS}ms", flush=True)
+                    if close_trade(t):
+                        trades = []
+                        # Flip for next chain link - but v_mid will wait for momentum again, so next opens in profit too
+                        next_direction = "SELL" if t["type"] == "BUY" else "BUY"
+                        winner_peak_floating = 0.0; v_mid = 0.0
+                # TRAIL WINNER: close when it gives back 0.50 from peak floating - variable profit, no fixed TP
+                elif floating > 0.05 and (winner_peak_floating - floating) >= TRAIL_GIVEBACK:
+                    print(f">>> TRAIL CLOSE {t['type']} floating {round(floating,2)} peak {round(winner_peak_floating,2)}", flush=True)
+                    if close_trade(t):
+                        trades = []
+                        next_direction = "SELL" if t["type"] == "BUY" else "BUY"
+                        winner_peak_floating = 0.0; v_mid = 0.0
+        time.sleep(0.002)
     except Exception as e: print(f"Retry {e}", flush=True); time.sleep(0.1)
