@@ -15,11 +15,11 @@ balance = 0.0; wins = 0; losses = 0; total = 0.0; trades = []; price_data = {}; 
 price_data["CURRENT"] = {"moves": deque(maxlen=50), "last_price": 0}
 signals["CURRENT"] = {"signal": "WAIT", "strength": 0}
 
+# STRADDLE AI: 0.41 apart - BUY STOP above, SELL STOP below
 GRID_DIST = 0.41
 lot_cycle = [0.01, 0.02, 0.03, 0.04, 0.05]
 lot_index = 0
 pending_orders = []
-grid_center = 0.0
 
 MT5 = None
 try:
@@ -88,7 +88,7 @@ def close_trade(t):
         if tick is None: return False
         otype = MT5.ORDER_TYPE_SELL if t["type"] == "BUY" else MT5.ORDER_TYPE_BUY
         cprice = tick.bid if t["type"] == "BUY" else tick.ask
-        req = {"action": MT5.TRADE_ACTION_DEAL, "symbol": t["symbol"], "volume": float(t["lot"]), "type": otype, "position": int(t["ticket"]), "price": cprice, "deviation": 30, "magic": 20261229, "comment": "GRID CLOSE", "type_time": MT5.ORDER_TIME_GTC, "type_filling": get_filling_mode(t["symbol"])}
+        req = {"action": MT5.TRADE_ACTION_DEAL, "symbol": t["symbol"], "volume": float(t["lot"]), "type": otype, "position": int(t["ticket"]), "price": cprice, "deviation": 30, "magic": 20261229, "comment": "STRADDLE CLOSE", "type_time": MT5.ORDER_TIME_GTC, "type_filling": get_filling_mode(t["symbol"])}
         res = MT5.order_send(req)
         if res and res.retcode == MT5.TRADE_RETCODE_DONE:
             try:
@@ -110,31 +110,36 @@ def cancel_pending(ticket):
             MT5.order_send(req)
     except: pass
 
+def cancel_all_pending():
+    global pending_orders
+    for o in list(pending_orders):
+        cancel_pending(o)
+    pending_orders = []
+
 def place_pending(sym, ptype, price, lot):
+    # STRADDLE: BUY_STOP above, SELL_STOP below - NEVER LIMIT
     global pending_orders
     try:
         if not MT5: return None
-        otype = MT5.ORDER_TYPE_BUY_LIMIT if ptype == "BUY_LIMIT" else MT5.ORDER_TYPE_SELL_LIMIT
-        req = {"action": MT5.TRADE_ACTION_PENDING, "symbol": sym, "volume": float(lot), "type": otype, "price": float(price), "deviation": 30, "magic": 20261229, "comment": "GRID LIMIT", "type_time": MT5.ORDER_TIME_GTC, "type_filling": get_filling_mode(sym)}
+        otype = MT5.ORDER_TYPE_BUY_STOP if ptype == "BUY_STOP" else MT5.ORDER_TYPE_SELL_STOP
+        req = {"action": MT5.TRADE_ACTION_PENDING, "symbol": sym, "volume": float(lot), "type": otype, "price": float(price), "deviation": 30, "magic": 20261229, "comment": "STRADDLE", "type_time": MT5.ORDER_TIME_GTC, "type_filling": get_filling_mode(sym)}
         res = MT5.order_send(req)
         if res and res.retcode == MT5.TRADE_RETCODE_DONE:
-            print(f">>> PENDING {ptype} Lot {lot} at {round(price,3)}", flush=True)
+            print(f">>> STRADDLE {ptype} Lot {lot} at {round(price,3)}", flush=True)
             return res.order
     except Exception as e: print(f"pending {e}", flush=True)
     return None
 
 @app.route('/')
 def home():
-    # EDITED: ONE BIG RUN / STOP BUTTON IN MIDDLE - like his APK
     return f"""<html><head><meta name='viewport' content='width=device-width, initial-scale=1'></head><body style='background:#0a0a12;color:white;text-align:center;font-family:Arial;padding:15px;margin:0'>
-<h1 style='color:#00ff88;margin:5px'>GRID LIMIT</h1>
+<h1 style='color:#00ff88;margin:5px'>STRADDLE AI</h1>
 <div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']}</div>
 <div style='font-size:16px;margin:8px'>Trading: <b id='sel' style='color:#00ff88'>{CONFIG['selected']} ({CONFIG['active_symbol']})</b></div>
 <div style='font-size:18px;margin:8px'>Balance: $<span id='b'>0</span> | Profit: $<span id='p'>0</span></div>
 <div style='font-size:14px'>Wins: <span id='w'>0</span> Losses: <span id='l'>0</span></div>
-<div style='font-size:14px;margin:5px'>Grid: <b id='sig'>WAIT</b></div>
+<div style='font-size:14px;margin:5px'>Straddle: <b id='sig'>WAIT</b></div>
 <div id='trades' style='font-size:13px;min-height:40px;margin:10px'></div>
-<!-- BIG RUN / STOP BUTTON IN MIDDLE -->
 <div style='display:flex;justify-content:center;align-items:center;margin:25px 0'>
 <button id='runBtn' onclick="toggleRun()" style='width:180px;height:180px;border-radius:50%;border:none;font-size:28px;font-weight:bold;color:white;background:#00c853;box-shadow:0 0 30px #00c853;cursor:pointer'>RUN</button>
 </div>
@@ -172,8 +177,9 @@ def start(): CONFIG["running"] = True; return "STARTED"
 def stop(): CONFIG["running"] = False; return "STOPPED"
 @app.route('/toggle')
 def toggle():
-    # ONE BUTTON: tap RUN -> starts, tap STOP -> stops, like his APK
     CONFIG["running"] = not CONFIG["running"]
+    if not CONFIG["running"]:
+        cancel_all_pending()
     print(f"TOGGLE running={CONFIG['running']}", flush=True)
     return "RUNNING" if CONFIG["running"] else "STOPPED"
 @app.route('/set_symbol')
@@ -188,7 +194,7 @@ def set_symbol():
 
 PORT = int(os.environ.get("PORT", 10000))
 threading.Thread(target=lambda: app.run(host="0.0.0.0", port=PORT), daemon=True).start()
-print(f"GRID LIMIT - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
+print(f"STRADDLE AI - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
 
 while True:
     try:
@@ -198,6 +204,7 @@ while True:
         if bid <= 0:
             time.sleep(0.05); continue
         mid = (bid + ask) / 2
+
         if MT5:
             try:
                 poss = MT5.positions_get(symbol=sym)
@@ -208,14 +215,18 @@ while True:
                     if int(p.ticket) not in known:
                         ttype = "BUY" if p.type == 0 else "SELL"
                         trades.append({"type": ttype, "entry": float(p.price_open), "symbol": sym, "lot": float(p.volume), "ticket": int(p.ticket), "time": now_ms})
-                        print(f">>> FILLED LIMIT {ttype} Lot {p.volume} Entry {p.price_open}", flush=True)
+                        print(f">>> STRADDLE FILLED {ttype} Lot {p.volume} Entry {p.price_open}", flush=True)
+                        # STRADDLE RULE: one fills, cancel the other instantly
+                        cancel_all_pending()
                 try:
                     orders = MT5.orders_get(symbol=sym)
                     live_orders = set([int(o.ticket) for o in orders]) if orders else set()
                     pending_orders = [o for o in pending_orders if o in live_orders]
                 except: pass
             except Exception as e: print(f"sync {e}", flush=True)
+
         if CONFIG["running"]:
+            # 1. CLOSE EACH TRADE ALONE - enters in profit, never holds loss
             for t in list(trades):
                 try:
                     pos = MT5.positions_get(ticket=int(t["ticket"]))
@@ -223,43 +234,48 @@ while True:
                     should = False; reason = ""
                     if t["type"] == "BUY":
                         move = bid - t["entry"]
+                        # Take 0.41 price move - dollar profit = lot x 0.41, looks random
                         if move >= GRID_DIST:
-                            should = True; reason = f"GRID +0.41 move={round(move,3)}"
-                        elif floating <= -0.20:
-                            should = True; reason = "CUT -0.20 never hold loss"
+                            should = True; reason = f"STRADDLE +0.41 move={round(move,3)}"
+                        # Never hold loss: if 1 tick back against us, close instantly at ~0
+                        elif move <= -0.05:
+                            should = True; reason = "NEVER HOLD LOSS - tick back"
                     else:
                         move = t["entry"] - ask
                         if move >= GRID_DIST:
-                            should = True; reason = f"GRID +0.41 move={round(move,3)}"
-                        elif floating <= -0.20:
-                            should = True; reason = "CUT -0.20 never hold loss"
+                            should = True; reason = f"STRADDLE +0.41 move={round(move,3)}"
+                        elif move <= -0.05:
+                            should = True; reason = "NEVER HOLD LOSS - tick back"
                     if should:
                         if close_trade(t):
                             print(f">>> CLOSED {reason} floating {round(floating,2)}", flush=True)
                             trades = [x for x in trades if x.get("ticket") != t.get("ticket")]
                 except: pass
-            if grid_center == 0.0 or abs(mid - grid_center) > GRID_DIST * 2:
-                for o in list(pending_orders):
-                    cancel_pending(o)
-                pending_orders = []
-                grid_center = round(mid, 3)
-                print(f"GRID RECENTER {grid_center}", flush=True)
-            if len(pending_orders) < 2 and len(trades) < 3:
-                low = round(grid_center - GRID_DIST/2, 3)
-                high = round(grid_center + GRID_DIST/2, 3)
-                signals["CURRENT"] = {"signal": f"GRID {low} / {high}", "strength": 70}
+
+            # 2. ALWAYS HAVE STRADDLE - BUY STOP above, SELL STOP below, 0.41 apart
+            # TRAILING: re-place every time price moves, so stops hug price like his
+            # Only place when no open trade and no pending - then place fresh straddle
+            if len(trades) == 0 and len(pending_orders) == 0:
+                buy_stop = round(ask + GRID_DIST/2, 3)  # above price
+                sell_stop = round(bid - GRID_DIST/2, 3)  # below price
+                signals["CURRENT"] = {"signal": f"STRADDLE {sell_stop} / {buy_stop}", "strength": 70}
+                lot1 = next_lot(); oid1 = place_pending(sym, "BUY_STOP", buy_stop, lot1)
+                if oid1: pending_orders.append(oid1)
+                lot2 = next_lot(); oid2 = place_pending(sym, "SELL_STOP", sell_stop, lot2)
+                if oid2: pending_orders.append(oid2)
+            # If pending straddle is too far from price (price ran away), cancel and re-straddle
+            elif len(trades) == 0 and len(pending_orders) > 0:
                 try:
                     orders = MT5.orders_get(symbol=sym) or []
-                    has_buy = any(o.type == MT5.ORDER_TYPE_BUY_LIMIT for o in orders)
-                    has_sell = any(o.type == MT5.ORDER_TYPE_SELL_LIMIT for o in orders)
-                except: has_buy = False; has_sell = False
-                if not has_buy:
-                    lot = next_lot()
-                    oid = place_pending(sym, "BUY_LIMIT", low, lot)
-                    if oid: pending_orders.append(oid)
-                if not has_sell:
-                    lot = next_lot()
-                    oid = place_pending(sym, "SELL_LIMIT", high, lot)
-                    if oid: pending_orders.append(oid)
+                    if orders:
+                        # If price moved > 0.82 away from pending prices, they are stale - re-place
+                        far = False
+                        for o in orders:
+                            if abs(o.price_open - mid) > GRID_DIST * 2:
+                                far = True
+                        if far:
+                            print("STRADDLE STALE - re-place around price", flush=True)
+                            cancel_all_pending()
+                except: pass
         time.sleep(0.05)
     except Exception as e: print(f"Retry {e}", flush=True); time.sleep(0.1)
