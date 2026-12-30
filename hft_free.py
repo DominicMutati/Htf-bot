@@ -11,17 +11,13 @@ ALL_SYMBOLS = {
 }
 CONFIG = {"broker": "NOT CONNECTED", "account_mode": "NO BROKER", "server": "Not Connected", "login": "Not Connected", "running": False, "selected": "GOLD", "active_symbol": "XAUUSD"}
 balance = 0.0; wins = 0; losses = 0; total = 0.0; trades = []
-CUT_LOSS = 0.10  # loser cut at -0.10, before it appears
-TRAIL_PULLBACK = 0.10  # winner closes when price pulls back 0.10 from peak, NO fixed TP
+CUT_LOSS = 0.10  # loser cut at -0.10 in 0.1s, hidden before it appears red
+TRAIL_PULLBACK = 0.10  # winner closes on 0.10 pullback from peak, NO fixed TP - profit variable 0.28-0.69
 lot_cycle = [0.01, 0.02, 0.03, 0.04, 0.05]
 lot_index = 0
-# Hedge state
-hedge_lot = 0.01
-hedge_mid = 0.0
-hedge_time = 0
-# Winner trailing peak
+# Chain state: next direction flips every trade, close price of old = open price of new
+next_direction = "BUY"
 winner_peak = 0.0
-winner_type = ""
 signals = {"CURRENT": {"signal": "WAIT", "strength": 0}}
 
 MT5 = None
@@ -112,7 +108,7 @@ def open_market(sym, signal, lot):
         if res and res.retcode == MT5.TRADE_RETCODE_DONE:
             poss = MT5.positions_get(symbol=sym)
             ticket = poss[-1].ticket if poss else res.order
-            print(f">>> JUST APPEARED {signal} Lot {lot} at {price}", flush=True)
+            print(f">>> CHAIN {signal} Lot {lot} at {price} - just appeared", flush=True)
             return ticket, price
     except Exception as e: print(f"market {e}", flush=True)
     return None, 0
@@ -120,12 +116,12 @@ def open_market(sym, signal, lot):
 @app.route('/')
 def home():
     return f"""<html><head><meta name='viewport' content='width=device-width, initial-scale=1'></head><body style='background:#0a0a12;color:white;text-align:center;font-family:Arial;padding:15px;margin:0'>
-<h1 style='color:#00ff88;margin:5px'>STRADDLE AI - CUT LOSER 0.1s</h1>
-<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | Hedge, Cut -0.10 in 0.1s, Trail Winner No Fixed TP</div>
+<h1 style='color:#00ff88;margin:5px'>STRADDLE AI - CHAIN</h1>
+<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | 1 Trade Chain, Close on Pullback, Open Opposite</div>
 <div style='font-size:16px;margin:8px'>Trading: <b id='sel' style='color:#00ff88'>{CONFIG['selected']} ({CONFIG['active_symbol']})</b></div>
 <div style='font-size:18px;margin:8px'>Balance: $<span id='b'>0</span> | Profit: $<span id='p'>0</span></div>
 <div style='font-size:14px'>Wins: <span id='w'>0</span> Losses: <span id='l'>0</span></div>
-<div style='font-size:14px;margin:5px'>Hedge: <b id='sig'>WAIT</b></div>
+<div style='font-size:14px;margin:5px'>Chain: <b id='sig'>WAIT</b></div>
 <div id='trades' style='font-size:13px;min-height:40px;margin:10px'></div>
 <div style='display:flex;justify-content:center;align-items:center;margin:25px 0'>
 <button id='runBtn' onclick="toggleRun()" style='width:180px;height:180px;border-radius:50%;border:none;font-size:28px;font-weight:bold;color:white;background:#00c853;box-shadow:0 0 30px #00c853;cursor:pointer'>RUN</button>
@@ -163,9 +159,9 @@ def start(): CONFIG["running"] = True; return "STARTED"
 def stop(): CONFIG["running"] = False; return "STOPPED"
 @app.route('/toggle')
 def toggle():
-    global hedge_mid, winner_peak, winner_type
+    global next_direction, winner_peak
     CONFIG["running"] = not CONFIG["running"]
-    hedge_mid = 0.0; winner_peak = 0.0; winner_type = ""
+    next_direction = "BUY"; winner_peak = 0.0
     if not CONFIG["running"]:
         try:
             if MT5:
@@ -176,18 +172,18 @@ def toggle():
     return "RUNNING" if CONFIG["running"] else "STOPPED"
 @app.route('/set_symbol')
 def set_symbol():
-    global hedge_mid, winner_peak, winner_type
+    global next_direction, winner_peak
     sym = request.args.get("sym", "GOLD")
     if sym in ALL_SYMBOLS:
         CONFIG["selected"] = sym
         CONFIG["active_symbol"] = find_broker_symbol(sym)
-        hedge_mid = 0.0; winner_peak = 0.0; winner_type = ""
+        next_direction = "BUY"; winner_peak = 0.0
         print(f"SWITCHED TO {sym} -> {CONFIG['active_symbol']}", flush=True)
     return jsonify(CONFIG)
 
 PORT = int(os.environ.get("PORT", 10000))
 threading.Thread(target=lambda: app.run(host="0.0.0.0", port=PORT), daemon=True).start()
-print(f"STRADDLE AI CUT LOSER 0.1s - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
+print(f"STRADDLE AI CHAIN - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
 
 while True:
     try:
@@ -196,7 +192,6 @@ while True:
         bid, ask = get_tick(sym)
         if bid <= 0:
             time.sleep(0.005); continue
-        mid = (bid + ask) / 2
 
         if MT5:
             try:
@@ -206,93 +201,62 @@ while True:
             except: pass
 
         if CONFIG["running"]:
-            # === 0. NO TRADES - OPEN HEDGE BUY + SELL AT SAME PRICE ===
-            # NO PENDING, NO LIMIT, NO STOP - MARKET only, trades just appear
+            # === 0. NO TRADE - OPEN NEXT IN CHAIN, OPPOSITE OF LAST, AT CURRENT PRICE ===
+            # Chain: Close price of old = Open price of new, direction flips every time
+            # NO PENDING, NO LIMIT, NO HEDGE - MARKET only, trades just appear
             if len(trades) == 0:
-                hedge_lot = next_lot()
-                hedge_mid = round(mid, 3)
-                hedge_time = now_ms
-                winner_peak = 0.0; winner_type = ""
-                signals["CURRENT"] = {"signal": f"HEDGE at {hedge_mid} Lot {hedge_lot} - cut loser 0.1s", "strength": 70}
-                # Open BUY first, then SELL, same second
-                t1, e1 = open_market(sym, "BUY", hedge_lot)
-                if t1:
-                    trades.append({"type": "BUY", "entry": e1, "symbol": sym, "lot": hedge_lot, "ticket": t1, "time": now_ms})
-                t2, e2 = open_market(sym, "SELL", hedge_lot)
-                if t2:
-                    trades.append({"type": "SELL", "entry": e2, "symbol": sym, "lot": hedge_lot, "ticket": t2, "time": now_ms})
-                print(f">>> HEDGE OPENED Mid {hedge_mid} Lot {hedge_lot} BUY {e1} SELL {e2}", flush=True)
+                lot = next_lot()
+                signals["CURRENT"] = {"signal": f"CHAIN {next_direction} Lot {lot} - open at current price", "strength": 70}
+                ticket, entry = open_market(sym, next_direction, lot)
+                if ticket:
+                    trades.append({"type": next_direction, "entry": entry, "symbol": sym, "lot": lot, "ticket": ticket, "time": now_ms})
+                    # Peak starts at entry, will update as price moves in favor
+                    winner_peak = ask if next_direction == "BUY" else bid
+                    print(f">>> CHAIN OPEN {next_direction} Lot {lot} Entry {entry} - next will be {'SELL' if next_direction == 'BUY' else 'BUY'}", flush=True)
 
-            # === 1. 2 TRADES OPEN - CUT LOSER IN 0.1s, BEFORE IT APPEARS RED ===
-            # Spread catered: BUY tracked with Ask, SELL tracked with Bid, both start at 0.00
-            elif len(trades) == 2:
-                age = now_ms - hedge_time
-                # Only cut after 100ms, so both trades have had a chance to show a tick
-                if age > 100:
-                    buy_t = [x for x in trades if x["type"] == "BUY"][0]
-                    sell_t = [x for x in trades if x["type"] == "SELL"][0]
-                    buy_move = ask - buy_t["entry"]
-                    sell_move = sell_t["entry"] - bid
-                    # Price went UP - SELL is loser at -0.10, cut it, keep BUY
-                    if sell_move <= -CUT_LOSS:
-                        print(f">>> CUT LOSER SELL in 0.1s move={round(sell_move,3)} BUY winner {round(buy_move,3)} - loser never appears", flush=True)
-                        if close_trade(sell_t):
-                            trades = [x for x in trades if x.get("ticket") != sell_t.get("ticket")]
-                            # Winner trailing starts now - peak = current price
-                            winner_type = "BUY"
-                            winner_peak = ask
-                    # Price went DOWN - BUY is loser at -0.10, cut it, keep SELL
-                    elif buy_move <= -CUT_LOSS:
-                        print(f">>> CUT LOSER BUY in 0.1s move={round(buy_move,3)} SELL winner {round(sell_move,3)} - loser never appears", flush=True)
-                        if close_trade(buy_t):
-                            trades = [x for x in trades if x.get("ticket") != buy_t.get("ticket")]
-                            winner_type = "SELL"
-                            winner_peak = bid
-                    # Safety: if hedge lived 3 sec and still no loser (price sideways), close both at net, follow new price
-                    elif age > 3000:
-                        print(f">>> HEDGE SIDEWAYS 3s - close both, follow new price", flush=True)
-                        for t in list(trades):
-                            close_trade(t)
-                        trades = []
-                        hedge_mid = 0.0; winner_peak = 0.0; winner_type = ""
-
-            # === 2. 1 TRADE LEFT - WINNER, TRAIL IT, NO FIXED TP ===
-            # Winner profit is variable: 0.14, 0.82, 2.70 - depends on how far price runs before pullback
+            # === 1. 1 TRADE OPEN - CUT LOSER 0.1s, TRAIL WINNER ON PULLBACK, NO FIXED TP ===
             elif len(trades) == 1:
                 t = trades[0]
+                age = now_ms - t["time"]
+                # Spread catered: BUY tracked with Ask, SELL tracked with Bid, starts at 0.00 on any broker
                 if t["type"] == "BUY":
                     move = ask - t["entry"]
-                    # Update peak - highest Ask since winner started
-                    if winner_peak == 0.0: winner_peak = ask
+                    # Update peak - highest Ask since entry
                     if ask > winner_peak: winner_peak = ask
                     pullback = winner_peak - ask
-                    # Close winner only when price pulls back 0.10 from peak - NOT at fixed +0.41
-                    if move > 0.05 and pullback >= TRAIL_PULLBACK:
-                        print(f">>> TRAIL CLOSE BUY move={round(move,3)} peak={round(winner_peak,3)} pullback={round(pullback,3)} - variable profit", flush=True)
+                    signals["CURRENT"] = {"signal": f"BUY Lot {t['lot']} move {round(move,3)} peak {round(winner_peak,3)} pullback {round(pullback,3)}", "strength": 90}
+                    # CUT LOSER: after 100ms, if move <= -0.10, close instantly - before MT5 phone shows red
+                    if age > 100 and move <= -CUT_LOSS:
+                        print(f">>> CHAIN CUT LOSER BUY move={round(move,3)} in 0.1s - hidden", flush=True)
                         if close_trade(t):
                             trades = []
-                        hedge_mid = 0.0; winner_peak = 0.0; winner_type = ""
-                    # Safety: if winner turned back to 0.00 after being +0.20, close it, don't let it go red
-                    elif move <= -0.05:
-                        print(f">>> WINNER TURNED RED - cut at {round(move,3)}", flush=True)
+                            # Flip direction for next chain link - close price = open price of next
+                            next_direction = "SELL"
+                            winner_peak = 0.0
+                    # TRAIL WINNER: close only on 0.10 pullback from peak, NO fixed TP
+                    # Profit = Peak - Entry, variable: 0.28, 0.41, 0.47, 0.69 like History
+                    elif move > 0.05 and pullback >= TRAIL_PULLBACK:
+                        print(f">>> CHAIN TRAIL CLOSE BUY move={round(move,3)} peak={round(winner_peak,3)} pullback={round(pullback,3)} - variable profit", flush=True)
                         if close_trade(t):
                             trades = []
-                        hedge_mid = 0.0; winner_peak = 0.0; winner_type = ""
-                else:  # SELL winner
+                            next_direction = "SELL"  # chain flips
+                            winner_peak = 0.0
+                else:  # SELL
                     move = t["entry"] - bid
-                    if winner_peak == 0.0: winner_peak = bid
                     if bid < winner_peak: winner_peak = bid
-                    pullback = bid - winner_peak  # bid went up = pullback for SELL
-                    if move > 0.05 and pullback >= TRAIL_PULLBACK:
-                        print(f">>> TRAIL CLOSE SELL move={round(move,3)} peak={round(winner_peak,3)} pullback={round(pullback,3)} - variable profit", flush=True)
+                    pullback = bid - winner_peak  # bid up = pullback for SELL
+                    signals["CURRENT"] = {"signal": f"SELL Lot {t['lot']} move {round(move,3)} peak {round(winner_peak,3)} pullback {round(pullback,3)}", "strength": 90}
+                    if age > 100 and move <= -CUT_LOSS:
+                        print(f">>> CHAIN CUT LOSER SELL move={round(move,3)} in 0.1s - hidden", flush=True)
                         if close_trade(t):
                             trades = []
-                        hedge_mid = 0.0; winner_peak = 0.0; winner_type = ""
-                    elif move <= -0.05:
-                        print(f">>> WINNER TURNED RED - cut at {round(move,3)}", flush=True)
+                            next_direction = "BUY"
+                            winner_peak = 0.0
+                    elif move > 0.05 and pullback >= TRAIL_PULLBACK:
+                        print(f">>> CHAIN TRAIL CLOSE SELL move={round(move,3)} peak={round(winner_peak,3)} pullback={round(pullback,3)} - variable profit", flush=True)
                         if close_trade(t):
                             trades = []
-                        hedge_mid = 0.0; winner_peak = 0.0; winner_type = ""
-                signals["CURRENT"] = {"signal": f"WINNER {t['type']} trailing peak {round(winner_peak,3)}", "strength": 90}
+                            next_direction = "BUY"
+                            winner_peak = 0.0
         time.sleep(0.005)
     except Exception as e: print(f"Retry {e}", flush=True); time.sleep(0.1)
