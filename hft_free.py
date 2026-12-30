@@ -27,7 +27,6 @@ try:
             print(f"MT5 CONNECTED {info.login} {info.server} Broker={info.server}", flush=True)
 except Exception as e: print(f"MT5 {e}", flush=True); MT5 = None
 
-# ANY BROKER - auto find symbol name with suffix .a, m, etc
 def find_broker_symbol(want):
     if not MT5: return ALL_SYMBOLS[want]["names"][0]
     try:
@@ -71,21 +70,13 @@ def detect(bid, ask):
     pd = price_data["CURRENT"]; mid = (bid + ask) / 2
     if pd["last_price"] > 0 and mid != pd["last_price"]: pd["moves"].append(mid - pd["last_price"])
     pd["last_price"] = mid; moves = list(pd["moves"])
-    if len(moves) < 4: signals["CURRENT"] = {"signal": "WAIT", "strength": 0}; return
-    last4 = moves[-4:]
+    if len(moves) < 3: signals["CURRENT"] = {"signal": "WAIT", "strength": 0}; return
+    # FOLLOW THE TICK - like his bot
+    last2 = moves[-2:]
     sig = None
-    # REVERSAL ENTRY - FIXED: buy at bottom, sell at top, NOT chase
-    # DOWN DOWN DOWN UP = bottom formed -> BUY
-    if last4[0] < 0 and last4[1] < 0 and last4[2] < 0 and last4[3] > 0:
+    if last2[0] > 0 and last2[1] > 0:
         sig = "BUY"
-    # UP UP UP DOWN = top formed -> SELL
-    elif last4[0] > 0 and last4[1] > 0 and last4[2] > 0 and last4[3] < 0:
-        sig = "SELL"
-    # Small dip: DOWN DOWN UP = BUY
-    elif last4[1] < 0 and last4[2] < 0 and last4[3] > 0:
-        sig = "BUY"
-    # Small top: UP UP DOWN = SELL
-    elif last4[1] > 0 and last4[2] > 0 and last4[3] < 0:
+    elif last2[0] < 0 and last2[1] < 0:
         sig = "SELL"
     signals["CURRENT"] = {"signal": sig or "WAIT", "strength": 70 if sig else 0}
 
@@ -94,7 +85,6 @@ def calc_lot():
     if len(moves) < 5: return 0.02
     vol = sum(abs(d) for d in moves) / len(moves)
     if vol == 0: return 0.02
-    # VOL LOT 0.01-0.08 - quiet = big lot, wild = small lot
     sel = CONFIG["selected"]
     if sel == "GOLD": raw = 0.08 * (0.05 / max(vol, 0.02))
     elif sel == "BTC": raw = 0.08 * (1.0 / max(vol, 0.5))
@@ -170,16 +160,23 @@ while True:
                     pos = MT5.positions_get(ticket=int(t["ticket"])); floating = pos[0].profit if pos else 0
                 except: floating = 0
                 should = False; reason = ""
-                if floating <= -1.5: should = True; reason = "SL -1.5"
-                elif floating >= 6: should = True; reason = "TP +6"
-                elif floating >= 1.0 and t.get("be_hit") is None: t["be_hit"] = True
-                elif t.get("be_hit") and floating <= 0.2: should = True; reason = "BE lock"
-                elif now_ms - t["time"] > 8000: should = True; reason = "TIME 8s"
+                # DYNAMIC EXIT - NO FIXED TP - like his bot, TP is random
+                if floating <= -1.00: should = True; reason = "EMERGENCY SL -1.0"
+                elif now_ms - t["time"] > 5000: should = True; reason = "TIME 5s"
                 else:
                     moves = list(price_data["CURRENT"]["moves"])[-2:]
                     if len(moves) == 2:
-                        if t["type"] == "BUY" and all(d < 0 for d in moves) and floating > 0: should = True; reason = "REVERSAL"
-                        if t["type"] == "SELL" and all(d > 0 for d in moves) and floating > 0: should = True; reason = "REVERSAL"
+                        # BUY: floating > 0.10 and 1 tick DOWN = move died -> TAKE IT NOW
+                        if t["type"] == "BUY" and floating > 0.10 and moves[-1] < 0:
+                            should = True; reason = f"DYNAMIC TP {round(floating,2)}"
+                        # SELL: floating > 0.10 and 1 tick UP = move died -> TAKE IT NOW
+                        if t["type"] == "SELL" and floating > 0.10 and moves[-1] > 0:
+                            should = True; reason = f"DYNAMIC TP {round(floating,2)}"
+                        # If floating > 0 and 2 ticks against, close before it turns red
+                        if t["type"] == "BUY" and floating > 0 and all(d < 0 for d in moves):
+                            should = True; reason = "FLIP"
+                        if t["type"] == "SELL" and floating > 0 and all(d > 0 for d in moves):
+                            should = True; reason = "FLIP"
                 if should:
                     if close_trade(t): print(f">>> CLOSED {reason} {round(floating,2)}", flush=True); trades = []
         bid, ask = get_tick(sym)
