@@ -4,18 +4,17 @@ from collections import deque
 
 app = Flask(__name__)
 
-# === SETTINGS ===
 SYMBOLS = {
     "BTCUSD": {"binance": "BTCUSDT", "pip": 1.0, "tp": 30.0, "sl": 15.0},
     "XAUUSD": {"binance": "PAXGUSDT", "pip": 0.1, "tp": 3.0, "sl": 1.5},
 }
 CONFIG = {"broker": "NOT CONNECTED", "account_mode": "NO BROKER", "server": "Not Connected",
-          "login": "Not Connected", "running": False, "max_open": 6, "trade_mode": "BOTH"}
+          "login": "Not Connected", "running": False, "max_open": 4, "trade_mode": "BOTH"}
 
-BE_AT = 3.0      # Break Even at +$3
-TRAIL_AT = 10.0  # Trail after +$10
-TRAIL_LOCK = 5.0 # Lock +$5
-MAX_HOLD = 60    # seconds
+BE_AT = 3.0
+TRAIL_AT = 10.0
+TRAIL_LOCK = 5.0
+MAX_HOLD = 60
 
 balance = 0.0
 wins = 0
@@ -24,16 +23,14 @@ total = 0.0
 trades = []
 price_data = {}
 signals = {}
-today_str = datetime.date.today().isoformat()
-daily_stats = {"date": today_str, "BASE": {"wins": 0, "total": 0}, "PRED": {"wins": 0, "total": 0},
+daily_stats = {"BASE": {"wins": 0, "total": 0}, "PRED": {"wins": 0, "total": 0},
                "HIST_BASE": {"wins": 0, "total": 0}, "HIST_PRED": {"wins": 0, "total": 0}}
 
 def real_conf(key):
     live = daily_stats[key]
     hist = daily_stats["HIST_" + key]
     tot = live["total"] + hist["total"]
-    if tot < 5:
-        return None
+    if tot < 5: return None
     return round((live["wins"] + hist["wins"]) / tot * 100)
 
 def backtest_history():
@@ -47,10 +44,8 @@ def backtest_history():
                 is_pred = all(d > 0 for d in diffs) or all(d < 0 for d in diffs)
                 last2 = diffs[-2:]
                 sig = "BUY" if all(d > 0 for d in last2) else "SELL" if all(d < 0 for d in last2) else None
-                if not sig:
-                    continue
-                entry = closes[i]
-                win = None
+                if not sig: continue
+                entry = closes[i]; win = None
                 for k in range(i + 1, min(i + 61, len(closes))):
                     p = closes[k]
                     if sig == "BUY":
@@ -59,47 +54,34 @@ def backtest_history():
                     else:
                         if p <= entry - tp: win = True; break
                         if p >= entry + sl: win = False; break
-                if win is None:
-                    continue
+                if win is None: continue
                 key = "HIST_PRED" if is_pred else "HIST_BASE"
                 daily_stats[key]["total"] += 1
                 if win: daily_stats[key]["wins"] += 1
-        except Exception as e:
-            print(f"history {base} {e}", flush=True)
-    print(f"HISTORY: BASE {real_conf('BASE')}% | PRED {real_conf('PRED')}%", flush=True)
+        except Exception as e: print(f"history {base} {e}", flush=True)
 
-# === MT5 ===
 MT5 = None
 try:
     import MetaTrader5 as MT5
     if MT5.initialize():
         info = MT5.account_info()
         if info:
-            CONFIG["login"] = info.login
-            CONFIG["server"] = info.server
-            CONFIG["broker"] = info.server
+            CONFIG["login"] = info.login; CONFIG["server"] = info.server; CONFIG["broker"] = info.server
             CONFIG["account_mode"] = "DEMO" if info.trade_mode == 0 else "REAL"
             balance = float(info.balance)
             print(f"MT5 CONNECTED {info.login} {info.server} {CONFIG['account_mode']} Bal={balance}", flush=True)
 except Exception as e:
-    print(f"MT5 not available: {e}", flush=True)
-    MT5 = None
+    print(f"MT5 not available: {e}", flush=True); MT5 = None
 
 if MT5:
     try:
         all_syms = [x.name for x in MT5.symbols_get()]
         for base in list(SYMBOLS.keys()):
-            if base in all_syms:
-                MT5.symbol_select(base, True)
-                continue
+            if base in all_syms: MT5.symbol_select(base, True); continue
             for name in all_syms:
                 if name.startswith(base):
-                    SYMBOLS[name] = SYMBOLS.pop(base)
-                    MT5.symbol_select(name, True)
-                    print(f"AUTO SYMBOL {base} -> {name}", flush=True)
-                    break
-    except Exception as e:
-        print(f"auto symbol {e}", flush=True)
+                    SYMBOLS[name] = SYMBOLS.pop(base); MT5.symbol_select(name, True); break
+    except Exception as e: print(f"auto {e}", flush=True)
 
 backtest_history()
 
@@ -122,8 +104,12 @@ def get_live_balance():
         except: pass
     return balance
 
+# NO CAP - full lot scaling, for funded account
 def get_lot(strength, is_pred):
-    lot = 0.05 if strength >= 85 else 0.03 if strength >= 70 else 0.02 if strength >= 60 else 0.01
+    if strength >= 85: lot = 0.05
+    elif strength >= 70: lot = 0.03
+    elif strength >= 60: lot = 0.02
+    else: lot = 0.01
     if is_pred:
         lot = {0.01: 0.02, 0.02: 0.03, 0.03: 0.05, 0.05: 0.08}.get(lot, lot)
     return min(0.08, lot)
@@ -148,8 +134,7 @@ def detect(sym, bid, ask, now_ms):
         pd["moves"].append(mid - pd["last_price"])
     pd["last_price"] = mid
     moves = list(pd["moves"])
-    if len(moves) < 2:
-        return
+    if len(moves) < 2: return
     last2 = moves[-2:]
     signal = "BUY" if all(d > 0 for d in last2) else "SELL" if all(d < 0 for d in last2) else None
     is_pred, strength = False, 60
@@ -158,10 +143,8 @@ def detect(sym, bid, ask, now_ms):
         if all(d > 0 for d in last5) or all(d < 0 for d in last5):
             is_pred, strength = True, 85
     key = "PRED" if is_pred else "BASE"
-    rc = real_conf(key)
-    # NO BLOCK - always trade
     signals[sym] = {"signal": signal or "WAIT", "strength": strength if signal else 30,
-                    "real_conf": rc, "pred": is_pred, "allowed": True}
+                    "real_conf": real_conf(key), "pred": is_pred, "allowed": True}
 
 def close_trade(t, close_price):
     global wins, losses, total
@@ -189,17 +172,16 @@ def close_trade(t, close_price):
             return True
         return False
     except Exception as e:
-        print(f"close error {e}", flush=True)
-        return False
+        print(f"close error {e}", flush=True); return False
 
 @app.route('/')
 def home():
     return f"""
     <html><body style='background:#0a0a12;color:white;text-align:center;font-family:Arial;padding:15px'>
     <h1 style='color:#00ff88'>NEXUS OMEGA - REAL</h1>
-    <div>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | Max Open: 6 | TP BTC $30 / Gold $3.00 | SL BTC $15 / Gold $1.50 | BE at $3 | Trail after $10 | NO BLOCK - ALWAYS TRADE</div>
+    <div>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | Max Open: 4 | TP BTC $30 / Gold $3.00 | SL BTC $15 / Gold $1.50 | BE $3 | Trail $10 | NO HEDGE | LOT FULL 0.01-0.08 | NO BLOCK</div>
     <div id='runState' style='font-size:24px;color:#ff3333;margin:10px'>STOPPED</div>
-    <div style='font-size:18px'>Balance: $<span id='b'>0</span> | Wins: <span id='w'>0</span> Losses: <span id='l'>0</span> | Open: <span id='open'>0</span>/6</div>
+    <div style='font-size:18px'>Balance: $<span id='b'>0</span> | Wins: <span id='w'>0</span> Losses: <span id='l'>0</span> | Open: <span id='open'>0</span>/4</div>
     <div style='background:#1a1a2e;border-radius:10px;padding:10px;margin:10px'>REAL: BASE <b id='baseReal'>-</b> | PREDATOR <b id='predReal'>-</b> | NO BLOCK</div>
     <div>Trading: <b id='mode'>BOTH</b></div>
     <div style='display:flex;justify-content:center;gap:10px;margin:15px'>
@@ -220,7 +202,6 @@ def home():
     setInterval(async()=>{{let r=await fetch('/status');let d=await r.json();document.getElementById('b').innerText=d.balance;document.getElementById('w').innerText=d.wins;document.getElementById('l').innerText=d.losses;document.getElementById('open').innerText=(d.trades||[]).length;document.getElementById('runState').innerText=d.running?'RUNNING':'STOPPED';document.getElementById('trades').innerHTML=(d.trades||[]).map(x=>x.type+' '+x.symbol+' @ '+x.entry+' Lot '+x.lot+'<br>').join('')||'No open';let s=d.signals||{{}};let b=Object.keys(s).find(k=>k.startsWith('BTC'));let g=Object.keys(s).find(k=>k.startsWith('XAU'));if(b)show(document.getElementById('btcSig'),document.getElementById('btcStrength'),document.getElementById('btcReal'),s[b]);if(g)show(document.getElementById('goldSig'),document.getElementById('goldStrength'),document.getElementById('goldReal'),s[g]);let bd=d.daily.BASE,pd=d.daily.PRED,hb=d.daily.HIST_BASE,hp=d.daily.HIST_PRED;document.getElementById('baseReal').innerText=(bd.total+hb.total)<5?'Learning...':Math.round((bd.wins+hb.wins)/(bd.total+hb.total)*100)+'%';document.getElementById('predReal').innerText=(pd.total+hp.total)<5?'Learning...':Math.round((pd.wins+hp.wins)/(pd.total+hp.total)*100)+'%';}},1000)
     </script></body></html>
     """
-
 @app.route('/status')
 def status():
     return jsonify({"balance": round(get_live_balance(), 2), "wins": wins, "losses": losses, "total": round(total, 2),
@@ -236,7 +217,7 @@ def set_mode():
 
 PORT = int(os.environ.get("PORT", 10000))
 threading.Thread(target=lambda: app.run(host="0.0.0.0", port=PORT), daemon=True).start()
-print("NEXUS OMEGA - CLEAN - NO BLOCK - BE $3 - TRAIL $10 - SL $15", flush=True)
+print("NEXUS OMEGA - NO HEDGE - LOT FULL - BE $3 - TRAIL $10 - SL $15", flush=True)
 
 last_trade = {sym: 0 for sym in SYMBOLS}
 while True:
@@ -251,31 +232,23 @@ while True:
         if CONFIG["running"]:
             still = []
             for t in trades:
-                sym = t["symbol"]
-                bid, ask = get_tick(sym)
+                sym = t["symbol"]; bid, ask = get_tick(sym)
                 if bid == 0: still.append(t); continue
                 p = ask if t["type"] == "BUY" else bid
                 pip = SYMBOLS.get(sym, {"pip": 1.0})["pip"]
                 tp_dist, sl_dist = t["tp_pips"] * pip, t["sl_pips"] * pip
                 should = False
-                # TP / SL
                 if t["type"] == "BUY":
                     if p >= t["entry"] + tp_dist: should = True
                     if p <= t["entry"] - sl_dist: should = True
-                    # BE at +3 -> SL = entry
-                    if p >= t["entry"] + pip * BE_AT and (t.get("sl") is None or t["sl"] < t["entry"]):
-                        t["sl"] = t["entry"]
-                    # Trail after +10 -> SL = entry +5
-                    if p >= t["entry"] + pip * TRAIL_AT:
-                        t["sl"] = t["entry"] + pip * TRAIL_LOCK
+                    if p >= t["entry"] + pip * BE_AT and (t.get("sl") is None or t["sl"] < t["entry"]): t["sl"] = t["entry"]
+                    if p >= t["entry"] + pip * TRAIL_AT: t["sl"] = t["entry"] + pip * TRAIL_LOCK
                     if t.get("sl") is not None and p < t["sl"]: should = True
                 else:
                     if p <= t["entry"] - tp_dist: should = True
                     if p >= t["entry"] + sl_dist: should = True
-                    if p <= t["entry"] - pip * BE_AT and (t.get("sl") is None or t["sl"] > t["entry"]):
-                        t["sl"] = t["entry"]
-                    if p <= t["entry"] - pip * TRAIL_AT:
-                        t["sl"] = t["entry"] - pip * TRAIL_LOCK
+                    if p <= t["entry"] - pip * BE_AT and (t.get("sl") is None or t["sl"] > t["entry"]): t["sl"] = t["entry"]
+                    if p <= t["entry"] - pip * TRAIL_AT: t["sl"] = t["entry"] - pip * TRAIL_LOCK
                     if t.get("sl") is not None and p > t["sl"]: should = True
                 if now_ms - t["time"] > MAX_HOLD * 1000: should = True
                 if should:
@@ -283,22 +256,22 @@ while True:
                     else: still.append(t)
                 else: still.append(t)
             trades = still
-
         for sym in list(SYMBOLS.keys()):
             bid, ask = get_tick(sym)
             if bid > 0: detect(sym, bid, ask, now_ms)
-
         if CONFIG["running"] and len(trades) < CONFIG["max_open"]:
             if CONFIG["trade_mode"] == "BTC": active = [s for s in SYMBOLS if s.startswith("BTC")]
             elif CONFIG["trade_mode"] == "GOLD": active = [s for s in SYMBOLS if s.startswith("XAU")]
             else: active = sorted(SYMBOLS.keys(), key=lambda s: signals.get(s, {"strength": 0})["strength"], reverse=True)
             for sym in active:
                 if len(trades) >= CONFIG["max_open"]: break
-                if len([x for x in trades if x["symbol"] == sym]) >= 3: continue
+                open_sym = [x for x in trades if x["symbol"] == sym]
+                if len(open_sym) >= 2: continue
                 if now_ms - last_trade[sym] < 1000: continue
                 sig = signals.get(sym, {"signal": "WAIT", "strength": 0, "pred": False})
                 signal = sig["signal"] if sig["signal"] in ["BUY", "SELL"] else None
                 if not signal: continue
+                if open_sym and open_sym[0]["type"] != signal: continue
                 lot = get_lot(sig["strength"], sig["pred"])
                 tp_pips = SYMBOLS[sym]["tp"] * 1.5 if sig["pred"] else SYMBOLS[sym]["tp"]
                 sl_pips = SYMBOLS[sym]["sl"]
@@ -324,5 +297,4 @@ while True:
                     print(f">>> OPEN {sym} {signal} @ {entry} Lot {lot} TP={tp_pips} SL={sl_pips}", flush=True)
         time.sleep(0.05)
     except Exception as e:
-        print(f"Retry {e}", flush=True)
-        time.sleep(0.1)
+        print(f"Retry {e}", flush=True); time.sleep(0.1)
