@@ -2,7 +2,7 @@ import time, threading, os
 from flask import Flask, jsonify, request
 app = Flask(__name__)
 
-# THEE IT - FLIP BOT - VIRTUAL - ONLY 1 TRADE - START 0.20 TRAIL 0.20 = 2 PIPS - LOT 0.02 - NO KILL
+# THEE IT - PHYSICAL - ONLY 1 TRADE - START 0.20 TRAIL 0.20 = 2 PIPS - LOT 0.02 - NO KILL - REAL PENDING + REAL SL
 ALL_SYMBOLS = {
     "GOLD": {"names": ["XAUUSD", "GOLD", "XAU"]},
     "BTC": {"names": ["BTCUSD", "BTC"]},
@@ -14,11 +14,11 @@ CONFIG = {"broker": "NOT CONNECTED", "account_mode": "NO BROKER", "server": "Not
 balance = 0.0; wins = 0; losses = 0; total = 0.0; trades = []
 daily_pnl = 0.0; daily_trades = 0
 
-LOT = 0.02  # THEE IT - small lot, changeable from dashboard
-GAP = 0.20  # THEE IT - WAITING: BUY STOP +0.20, SELL STOP -0.20
-START_DIST = 0.20  # THEE IT - EXACT VIDEO: 3518.13 -> SELL STOP 3517.93 = 0.20 = 2 pips
-TRAIL_DIST = 0.20  # THEE IT - trails 0.20 behind price, hugging
-state = {"mode": "WAITING", "buy_stop": 0, "sell_stop": 0, "trade": None, "opp_stop": 0}
+LOT = 0.02
+GAP = 0.20
+START_DIST = 0.20
+TRAIL_DIST = 0.20
+state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0}
 signals = {"CURRENT": {"signal": "WAIT", "strength": 0}}
 
 MT5 = None
@@ -89,10 +89,12 @@ def close_trade(t):
             if profit >= 0: wins += 1
             else: losses += 1
             total += profit; daily_pnl += profit
-            print(f"THEE IT CLOSED BY OPPOSITE STOP {t['type']} Entry {t['entry']} Profit={round(profit,2)}", flush=True)
+            print(f"THEE IT CLOSED {t['type']} Entry {t['entry']} Profit={round(profit,2)}", flush=True)
             return True, profit
+        else:
+            print(f"THEE IT CLOSE FAILED {res.retcode if res else 'NO RES'} {res.comment if res else ''}", flush=True)
         return False, 0
-    except: return False, 0
+    except Exception as e: print(f"THEE IT close err {e}", flush=True); return False, 0
 def open_market(sym, signal, lot):
     try:
         bid2, ask2 = get_tick(sym)
@@ -103,16 +105,45 @@ def open_market(sym, signal, lot):
         if res and res.retcode == MT5.TRADE_RETCODE_DONE:
             poss = MT5.positions_get(symbol=sym)
             ticket = poss[-1].ticket if poss else res.order
-            print(f"THEE IT >>> {signal} Lot {lot} at {price} - Opposite stop now behind", flush=True)
+            print(f"THEE IT >>> {signal} Lot {lot} at {price}", flush=True)
             return ticket, price
+        else:
+            print(f"THEE IT OPEN FAILED {signal} Retcode {res.retcode if res else 'NO RES'} Comment {res.comment if res else ''}", flush=True)
     except Exception as e: print(f"THEE IT market {e}", flush=True)
     return None, 0
+def place_pending(sym, kind, price, lot):
+    # PHYSICAL: real pending on broker, visible like Kram video
+    try:
+        otype = MT5.ORDER_TYPE_BUY_STOP if kind == "BUY STOP" else MT5.ORDER_TYPE_SELL_STOP
+        req = {"action": MT5.TRADE_ACTION_PENDING, "symbol": sym, "volume": float(lot), "type": otype, "price": float(price), "sl": 0, "tp": 0, "deviation": 30, "magic": 20261229, "comment": "THEE IT", "type_time": MT5.ORDER_TIME_GTC, "type_filling": get_filling_mode(sym)}
+        res = MT5.order_send(req)
+        if res and res.retcode == MT5.TRADE_RETCODE_DONE:
+            print(f"THEE IT PHYSICAL {kind} Lot {lot} at {round(price,2)} - VISIBLE ON MT5", flush=True)
+            return res.order
+        else:
+            print(f"THEE IT PENDING FAILED {kind} at {round(price,2)} Retcode {res.retcode if res else 'NO RES'} Comment {res.comment if res else ''}", flush=True)
+    except Exception as e: print(f"THEE IT pending {e}", flush=True)
+    return None
+def delete_pending(order_ticket):
+    try:
+        if order_ticket is None: return
+        if MT5:
+            res = MT5.order_send({"action": MT5.TRADE_ACTION_REMOVE, "order": int(order_ticket)})
+            if res and res.retcode == MT5.TRADE_RETCODE_DONE:
+                print(f"THEE IT DELETED PENDING {order_ticket}", flush=True)
+    except: pass
+def delete_all_pendings(sym):
+    try:
+        if MT5:
+            for o in (MT5.orders_get(symbol=sym) or []):
+                delete_pending(int(o.ticket))
+    except: pass
 
 @app.route('/')
 def home():
     return f"""<html><head><meta name='viewport' content='width=device-width, initial-scale=1'></head><body style='background:#0a0a12;color:white;text-align:center;font-family:Arial;padding:15px;margin:0'>
-<h1 style='color:#00ff88;margin:5px'>THEE IT - ONLY 1 TRADE - 2 PIPS</h1>
-<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | Start 0.20 Trail 0.20 | Virtual - Broker Sees Nothing | NO Kill</div>
+<h1 style='color:#00ff88;margin:5px'>THEE IT - PHYSICAL - ONLY 1 TRADE</h1>
+<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | Start 0.20 Trail 0.20 | PHYSICAL Stops - Visible on MT5 | NO Kill</div>
 <div style='font-size:16px;margin:8px'>Trading: <b id='sel' style='color:#00ff88'>{CONFIG['selected']} ({CONFIG['active_symbol']})</b> | Lot: <b id='lotShow' style='color:#FFD700'>{LOT}</b></div>
 <div style='font-size:18px;margin:8px'>Balance: $<span id='b'>0</span> | Profit: $<span id='p'>0</span> | Daily: $<span id='d'>0</span></div>
 <div style='font-size:14px'>Wins: <span id='w'>0</span> Losses: <span id='l'>0</span> Trades Today: <span id='dt'>0</span></div>
@@ -157,6 +188,12 @@ def status():
             pos = MT5.positions_get(ticket=int(t["ticket"])); fl = round(pos[0].profit, 2) if pos else 0
         except: fl = 0
         out.append({**t, "floating": fl})
+    # also show physical pendings
+    try:
+        if MT5:
+            for o in (MT5.orders_get() or []):
+                out.append({"type": "BUY STOP" if o.type == 2 else "SELL STOP" if o.type == 3 else "PENDING", "entry": round(o.price_open, 2), "symbol": o.symbol, "lot": o.volume_initial, "ticket": int(o.ticket), "floating": 0})
+    except: pass
     return jsonify({"balance": round(get_live_balance(), 2), "wins": wins, "losses": losses, "total": round(total, 2), "daily_pnl": round(daily_pnl, 2), "daily_trades": daily_trades, "running": CONFIG["running"], "config": CONFIG, "trades": out, "signals": signals, "lot": LOT})
 @app.route('/start')
 def start(): CONFIG["running"] = True; return "STARTED"
@@ -166,7 +203,7 @@ def stop(): CONFIG["running"] = False; return "STOPPED"
 def toggle():
     global trades, state
     CONFIG["running"] = not CONFIG["running"]
-    state = {"mode": "WAITING", "buy_stop": 0, "sell_stop": 0, "trade": None, "opp_stop": 0}
+    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0}
     if not CONFIG["running"]:
         try:
             if MT5:
@@ -175,8 +212,7 @@ def toggle():
                         t = {"type": "BUY" if p.type == 0 else "SELL", "ticket": int(p.ticket), "symbol": p.symbol, "lot": float(p.volume)}
                         close_trade(t)
                     except: pass
-                for o in (MT5.orders_get() or []):
-                    MT5.order_send({"action": MT5.TRADE_ACTION_REMOVE, "order": int(o.ticket)})
+                delete_all_pendings(CONFIG["active_symbol"])
                 trades = []
         except: pass
     print(f"THEE IT TOGGLE running={CONFIG['running']}", flush=True)
@@ -186,9 +222,12 @@ def set_symbol():
     global state
     sym = request.args.get("sym", "GOLD")
     if sym in ALL_SYMBOLS:
+        # clean old pendings on old symbol
+        try: delete_all_pendings(CONFIG["active_symbol"])
+        except: pass
         CONFIG["selected"] = sym
         CONFIG["active_symbol"] = find_broker_symbol(sym)
-        state = {"mode": "WAITING", "buy_stop": 0, "sell_stop": 0, "trade": None, "opp_stop": 0}
+        state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0}
         print(f"THEE IT SWITCHED TO {sym} -> {CONFIG['active_symbol']}", flush=True)
     return jsonify({**CONFIG, "lot": LOT})
 @app.route('/set_lot')
@@ -204,7 +243,7 @@ def set_lot():
 
 PORT = int(os.environ.get("PORT", 10000))
 threading.Thread(target=lambda: app.run(host="0.0.0.0", port=PORT), daemon=True).start()
-print(f"THEE IT FLIP ONLY 1 TRADE START 0.20 TRAIL 0.20 LOT {LOT} - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
+print(f"THEE IT PHYSICAL ONLY 1 TRADE START 0.20 TRAIL 0.20 LOT {LOT} - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
 
 while True:
     try:
@@ -215,75 +254,126 @@ while True:
             time.sleep(0.002); continue
         mid = (bid + ask) / 2
 
+        # Sync positions + pendings from MT5 - PHYSICAL, broker is truth
+        pendings = []
+        poss = []
         if MT5:
             try:
-                poss = MT5.positions_get(symbol=sym)
-                live = set([int(x.ticket) for x in poss]) if poss else set()
+                poss = MT5.positions_get(symbol=sym) or []
+                pendings = MT5.orders_get(symbol=sym) or []
+                live = set([int(x.ticket) for x in poss])
                 trades = [t for t in trades if t.get("ticket") in live]
             except: pass
 
         if CONFIG["running"]:
+            # === WAITING: place 2 PHYSICAL pendings, wait for broker to trigger one ===
             if state["mode"] == "WAITING":
-                if state["buy_stop"] == 0:
-                    state["buy_stop"] = round(mid + GAP, 2)
-                    state["sell_stop"] = round(mid - GAP, 2)
-                    print(f"THEE IT WAITING Only BUY STOP {state['buy_stop']} / SELL STOP {state['sell_stop']} Price {round(mid,2)} Lot {LOT} - Wait for one", flush=True)
-                signals["CURRENT"] = {"signal": f"THEE IT WAITING Only BUY STOP {state['buy_stop']} / SELL STOP {state['sell_stop']} Price {round(mid,2)} Lot {LOT} - Wait for one", "strength": 50}
-                if ask >= state["buy_stop"]:
-                    print(f"THEE IT >>> VIRTUAL BUY STOP {state['buy_stop']} HIT - SELL STOP {state['sell_stop']} DELETED - NOT BOTH", flush=True)
-                    tk, e = open_market(sym, "BUY", LOT)
-                    if tk:
-                        t = {"type": "BUY", "entry": e, "symbol": sym, "lot": LOT, "ticket": tk, "time": now_ms}
+                if state["buy_pending"] is None and state["sell_pending"] is None and len(pendings) == 0 and len(trades) == 0:
+                    buy_price = round(mid + GAP, 2)
+                    sell_price = round(mid - GAP, 2)
+                    print(f"THEE IT PHYSICAL WAITING Placing BUY STOP {buy_price} / SELL STOP {sell_price} Price {round(mid,2)} Lot {LOT}", flush=True)
+                    bp = place_pending(sym, "BUY STOP", buy_price, LOT)
+                    time.sleep(0.2)
+                    sp = place_pending(sym, "SELL STOP", sell_price, LOT)
+                    state["buy_pending"] = bp; state["sell_pending"] = sp
+                    state["buy_price"] = buy_price; state["sell_price"] = sell_price
+                    signals["CURRENT"] = {"signal": f"THEE IT PHYSICAL WAITING BUY STOP {buy_price} / SELL STOP {sell_price} - VISIBLE ON MT5", "strength": 50}
+                else:
+                    # Check if one pending triggered: pendings count dropped, positions count rose
+                    # Broker triggered it, not us. Find which one is gone.
+                    if len(trades) == 0 and len(poss) >= 1:
+                        # A pending just became a position
+                        p = poss[0]
+                        ptype = "BUY" if p.type == 0 else "SELL"
+                        entry = float(p.price_open)
+                        print(f"THEE IT PHYSICAL {ptype} STOP TRIGGERED by broker at {entry}", flush=True)
+                        # Delete the other pending - NOT BOTH
+                        delete_all_pendings(sym)
+                        t = {"type": ptype, "entry": entry, "symbol": sym, "lot": float(p.volume), "ticket": int(p.ticket), "time": now_ms}
                         trades = [t]; daily_trades += 1
-                        state["mode"] = "IN_BUY"; state["trade"] = t; state["opp_stop"] = round(e - START_DIST, 2)
-                        print(f"THEE IT >>> IN BUY Lot {LOT} - SELL STOP behind at {state['opp_stop']} START 0.20 - will trail 0.20", flush=True)
-                elif bid <= state["sell_stop"]:
-                    print(f"THEE IT >>> VIRTUAL SELL STOP {state['sell_stop']} HIT - BUY STOP {state['buy_stop']} DELETED - NOT BOTH", flush=True)
-                    tk, e = open_market(sym, "SELL", LOT)
-                    if tk:
-                        t = {"type": "SELL", "entry": e, "symbol": sym, "lot": LOT, "ticket": tk, "time": now_ms}
-                        trades = [t]; daily_trades += 1
-                        state["mode"] = "IN_SELL"; state["trade"] = t; state["opp_stop"] = round(e + START_DIST, 2)
-                        print(f"THEE IT >>> IN SELL Lot {LOT} - BUY STOP behind at {state['opp_stop']} START 0.20 - will trail 0.20", flush=True)
+                        if ptype == "BUY":
+                            state["mode"] = "IN_BUY"; state["trade"] = t; state["opp_price"] = round(entry - START_DIST, 2)
+                            # Place PHYSICAL SELL STOP behind BUY
+                            op = place_pending(sym, "SELL STOP", state["opp_price"], LOT)
+                            state["opp_pending"] = op
+                        else:
+                            state["mode"] = "IN_SELL"; state["trade"] = t; state["opp_price"] = round(entry + START_DIST, 2)
+                            op = place_pending(sym, "BUY STOP", state["opp_price"], LOT)
+                            state["opp_pending"] = op
+                        state["buy_pending"] = None; state["sell_pending"] = None
+                        print(f"THEE IT IN {ptype} - Opposite PHYSICAL STOP behind at {state['opp_price']} START 0.20", flush=True)
+                    else:
+                        signals["CURRENT"] = {"signal": f"THEE IT PHYSICAL WAITING BUY STOP {state.get('buy_price',0)} / SELL STOP {state.get('sell_price',0)} Price {round(mid,2)} - Broker will trigger one", "strength": 50}
 
+            # === IN BUY: 1 BUY open + 1 PHYSICAL SELL STOP trailing behind ===
             elif state["mode"] == "IN_BUY":
                 t = state["trade"]
-                new_opp = round(bid - TRAIL_DIST, 2)
-                if new_opp > state["opp_stop"]:
-                    state["opp_stop"] = new_opp
-                    print(f"THEE IT >>> TRAIL SELL STOP up -> {new_opp} Price {round(bid,2)} - 0.20 behind - ONLY 1 TRADE Lot {LOT}", flush=True)
-                signals["CURRENT"] = {"signal": f"THEE IT IN BUY Lot {LOT} Entry {t['entry']} Price {round(bid,2)} Opp SELL STOP {round(state['opp_stop'],2)} trail 0.20 - ONLY 1 TRADE", "strength": 90}
-                if bid <= state["opp_stop"]:
-                    print(f"THEE IT >>> OPPOSITE SELL STOP {state['opp_stop']} HIT - BUY SL - FLIP TO SELL", flush=True)
-                    ok, _ = close_trade(t)
-                    trades = []
-                    tk2, e2 = open_market(sym, "SELL", LOT)
-                    if tk2:
-                        t2 = {"type": "SELL", "entry": e2, "symbol": sym, "lot": LOT, "ticket": tk2, "time": now_ms}
+                # If SELL STOP pending triggered, broker opened SELL position -> we now have 2 positions (BUY+SELL). Close BUY, keep SELL = FLIP
+                if len(poss) >= 2:
+                    # Find SELL position (new one)
+                    sell_pos = [p for p in poss if p.type == 1]
+                    buy_pos = [p for p in poss if p.type == 0]
+                    if sell_pos:
+                        print(f"THEE IT PHYSICAL OPPOSITE SELL STOP HIT - FLIP TO SELL", flush=True)
+                        # Close old BUY
+                        if buy_pos:
+                            close_trade(t)
+                        # Keep SELL as new trade
+                        sp = sell_pos[0]
+                        t2 = {"type": "SELL", "entry": float(sp.price_open), "symbol": sym, "lot": float(sp.volume), "ticket": int(sp.ticket), "time": now_ms}
                         trades = [t2]; daily_trades += 1
-                        state["mode"] = "IN_SELL"; state["trade"] = t2; state["opp_stop"] = round(e2 + START_DIST, 2)
-                        print(f"THEE IT >>> FLIPPED TO SELL Lot {LOT} at {e2} - BUY STOP behind at {state['opp_stop']} - STILL ONLY 1 TRADE", flush=True)
-                    else:
-                        state["mode"] = "WAITING"; state["buy_stop"] = 0; state["sell_stop"] = 0
+                        state["mode"] = "IN_SELL"; state["trade"] = t2; state["opp_price"] = round(float(sp.price_open) + START_DIST, 2)
+                        # Place PHYSICAL BUY STOP behind new SELL
+                        op = place_pending(sym, "BUY STOP", state["opp_price"], LOT)
+                        state["opp_pending"] = op
+                        print(f"THEE IT FLIPPED TO SELL at {t2['entry']} - BUY STOP behind at {state['opp_price']}", flush=True)
+                elif len(poss) == 0:
+                    # BUY closed by something else (manual / SL) -> go back to WAITING
+                    print(f"THEE IT BUY closed, back to WAITING", flush=True)
+                    delete_all_pendings(sym)
+                    trades = []
+                    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0}
+                else:
+                    # Trail PHYSICAL SELL STOP: delete old, place new 0.20 behind price, only up
+                    new_opp = round(bid - TRAIL_DIST, 2)
+                    if new_opp > state["opp_price"]:
+                        delete_pending(state["opp_pending"])
+                        time.sleep(0.1)
+                        op = place_pending(sym, "SELL STOP", new_opp, LOT)
+                        state["opp_pending"] = op; state["opp_price"] = new_opp
+                        print(f"THEE IT PHYSICAL TRAIL SELL STOP up -> {new_opp} Price {round(bid,2)} - 0.20 behind", flush=True)
+                    signals["CURRENT"] = {"signal": f"THEE IT IN BUY Lot {LOT} Entry {t['entry']} Price {round(bid,2)} Opp PHYSICAL SELL STOP {round(state['opp_price'],2)} trail 0.20 - ONLY 1 TRADE", "strength": 90}
 
+            # === IN SELL: 1 SELL open + 1 PHYSICAL BUY STOP trailing behind ===
             elif state["mode"] == "IN_SELL":
                 t = state["trade"]
-                new_opp = round(ask + TRAIL_DIST, 2)
-                if new_opp < state["opp_stop"]:
-                    state["opp_stop"] = new_opp
-                    print(f"THEE IT >>> TRAIL BUY STOP down -> {new_opp} Price {round(ask,2)} - 0.20 behind - ONLY 1 TRADE Lot {LOT}", flush=True)
-                signals["CURRENT"] = {"signal": f"THEE IT IN SELL Lot {LOT} Entry {t['entry']} Price {round(ask,2)} Opp BUY STOP {round(state['opp_stop'],2)} trail 0.20 - ONLY 1 TRADE", "strength": 90}
-                if ask >= state["opp_stop"]:
-                    print(f"THEE IT >>> OPPOSITE BUY STOP {state['opp_stop']} HIT - SELL SL - FLIP TO BUY", flush=True)
-                    ok, _ = close_trade(t)
-                    trades = []
-                    tk2, e2 = open_market(sym, "BUY", LOT)
-                    if tk2:
-                        t2 = {"type": "BUY", "entry": e2, "symbol": sym, "lot": LOT, "ticket": tk2, "time": now_ms}
+                if len(poss) >= 2:
+                    buy_pos = [p for p in poss if p.type == 0]
+                    sell_pos = [p for p in poss if p.type == 1]
+                    if buy_pos:
+                        print(f"THEE IT PHYSICAL OPPOSITE BUY STOP HIT - FLIP TO BUY", flush=True)
+                        if sell_pos:
+                            close_trade(t)
+                        bp = buy_pos[0]
+                        t2 = {"type": "BUY", "entry": float(bp.price_open), "symbol": sym, "lot": float(bp.volume), "ticket": int(bp.ticket), "time": now_ms}
                         trades = [t2]; daily_trades += 1
-                        state["mode"] = "IN_BUY"; state["trade"] = t2; state["opp_stop"] = round(e2 - START_DIST, 2)
-                        print(f"THEE IT >>> FLIPPED TO BUY Lot {LOT} at {e2} - SELL STOP behind at {state['opp_stop']} - STILL ONLY 1 TRADE", flush=True)
-                    else:
-                        state["mode"] = "WAITING"; state["buy_stop"] = 0; state["sell_stop"] = 0
-        time.sleep(0.002)
+                        state["mode"] = "IN_BUY"; state["trade"] = t2; state["opp_price"] = round(float(bp.price_open) - START_DIST, 2)
+                        op = place_pending(sym, "SELL STOP", state["opp_price"], LOT)
+                        state["opp_pending"] = op
+                        print(f"THEE IT FLIPPED TO BUY at {t2['entry']} - SELL STOP behind at {state['opp_price']}", flush=True)
+                elif len(poss) == 0:
+                    print(f"THEE IT SELL closed, back to WAITING", flush=True)
+                    delete_all_pendings(sym)
+                    trades = []
+                    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0}
+                else:
+                    new_opp = round(ask + TRAIL_DIST, 2)
+                    if new_opp < state["opp_price"]:
+                        delete_pending(state["opp_pending"])
+                        time.sleep(0.1)
+                        op = place_pending(sym, "BUY STOP", new_opp, LOT)
+                        state["opp_pending"] = op; state["opp_price"] = new_opp
+                        print(f"THEE IT PHYSICAL TRAIL BUY STOP down -> {new_opp} Price {round(ask,2)} - 0.20 behind", flush=True)
+                    signals["CURRENT"] = {"signal": f"THEE IT IN SELL Lot {LOT} Entry {t['entry']} Price {round(ask,2)} Opp PHYSICAL BUY STOP {round(state['opp_price'],2)} trail 0.20 - ONLY 1 TRADE", "strength": 90}
+        time.sleep(0.05)
     except Exception as e: print(f"THEE IT Retry {e}", flush=True); time.sleep(0.05)
