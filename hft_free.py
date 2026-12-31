@@ -2,7 +2,7 @@ import time, threading, os, random
 from flask import Flask, jsonify, request
 app = Flask(__name__)
 
-# THEE IT SCALPER BOT - ONE ACTIVATES OTHER DIES -> INVISIBLE SL FIXED 0.30 - NO BE - NO TRAILING SL - NO TRAILING ORDERS - RANDOM CLOSE 2-8 PIPS - WAIT NEW BATCH - LOT 0.02
+# THEE IT SCALPER BOT - ONE ACTIVATES OTHER DIES - BECOMES INVISIBLE SL - NO TRAILING ORDERS - WAIT FOR NEW BATCH - LOT 0.02
 ALL_SYMBOLS = {
     "GOLD": {"names": ["XAUUSD", "GOLD", "XAU"]},
     "BTC": {"names": ["BTCUSD", "BTC"]},
@@ -15,11 +15,13 @@ balance = 0.0; wins = 0; losses = 0; total = 0.0; trades = []
 daily_pnl = 0.0; daily_trades = 0
 
 LOT = 0.02
-GAP = 0.30
-START_DIST = 0.30  # dead order becomes FIXED invisible SL 0.30 behind - NEVER MOVES
+GAP = 0.30  # WAITING pendings +-0.30
+START_DIST = 0.30  # dead order price becomes invisible SL 0.30 behind
+SL_START_PIPS = 0.80  # invisible SL trails after 8 pips
+SL_TRAIL = 0.11  # 1.1 pips invisible trailing
 CLOSE_MIN = 0.20  # random 2 pips
 CLOSE_MAX = 0.80  # random 8 pips
-state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": 0.30}
+state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": 0.30, "be_done": False}
 signals = {"CURRENT": {"signal": "WAIT", "strength": 0}}
 last_fail_ms = 0
 
@@ -150,7 +152,7 @@ def delete_all_pendings(sym):
 def home():
     return f"""<html><head><meta name='viewport' content='width=device-width, initial-scale=1'></head><body style='background:#0a0a12;color:white;text-align:center;font-family:Arial;padding:15px;margin:0'>
 <h1 style='color:#00ff88;margin:5px'>THEE IT SCALPER BOT</h1>
-<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | One Dies -> Fixed Invisible SL 0.30 | NO BE | NO Trailing SL | NO Trailing Orders | Close Random 2-8 Pips | Wait New Batch</div>
+<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | One Activates Other Dies -> Invisible SL | No Trailing Orders | Wait New Batch | Close Random 2-8 Pips | BE Instant | Invisible SL Trail 1.1 Pips</div>
 <div style='font-size:16px;margin:8px'>Trading: <b id='sel' style='color:#00ff88'>{CONFIG['selected']} ({CONFIG['active_symbol']})</b> | Lot: <b id='lotShow' style='color:#FFD700'>{LOT}</b></div>
 <div style='font-size:18px;margin:8px'>Balance: $<span id='b'>0</span> | Profit: $<span id='p'>0</span> | Daily: $<span id='d'>0</span></div>
 <div style='font-size:14px'>Wins: <span id='w'>0</span> Losses: <span id='l'>0</span> Trades Today: <span id='dt'>0</span></div>
@@ -209,7 +211,7 @@ def stop(): CONFIG["running"] = False; return "STOPPED"
 def toggle():
     global trades, state, last_fail_ms
     CONFIG["running"] = not CONFIG["running"]
-    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close()}
+    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close(), "be_done": False}
     last_fail_ms = 0
     if not CONFIG["running"]:
         try:
@@ -233,7 +235,7 @@ def set_symbol():
         except: pass
         CONFIG["selected"] = sym
         CONFIG["active_symbol"] = find_broker_symbol(sym)
-        state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close()}
+        state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close(), "be_done": False}
         print(f"THEE IT SCALPER BOT SWITCHED TO {sym} -> {CONFIG['active_symbol']}", flush=True)
     return jsonify({**CONFIG, "lot": LOT})
 @app.route('/set_lot')
@@ -249,7 +251,7 @@ def set_lot():
 
 PORT = int(os.environ.get("PORT", 10000))
 threading.Thread(target=lambda: app.run(host="0.0.0.0", port=PORT), daemon=True).start()
-print(f"THEE IT SCALPER BOT ONE DIES FIXED INV SL 0.30 NO BE NO TRAIL SL NO TRAIL ORDERS LOT {LOT} - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
+print(f"THEE IT SCALPER BOT ONE DIES INVISIBLE SL NO TRAILING ORDERS WAIT NEW BATCH LOT {LOT} - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
 
 while True:
     try:
@@ -259,6 +261,7 @@ while True:
         if bid <= 0:
             time.sleep(0.002); continue
         mid = (bid + ask) / 2
+        spread = round(ask - bid, 2)
 
         pendings = []; poss = []
         if MT5:
@@ -298,17 +301,20 @@ while True:
                         ptype = "BUY" if p.type == 0 else "SELL"
                         entry = float(p.price_open)
                         state["close_target"] = pick_random_close()
+                        # ONE ACTIVATES - OTHER DIES COMPLETELY - NO FLIP - NO TRAILING ORDER
                         delete_all_pendings(sym)
                         t = {"type": ptype, "entry": entry, "symbol": sym, "lot": float(p.volume), "ticket": int(p.ticket), "time": now_ms}
                         trades = [t]; daily_trades += 1
+                        state["be_done"] = False
                         if ptype == "BUY":
                             state["mode"] = "IN_BUY"; state["trade"] = t
+                            # Dead SELL STOP price becomes INVISIBLE SL
                             state["inv_sl"] = round(entry - START_DIST, 2)
                         else:
                             state["mode"] = "IN_SELL"; state["trade"] = t
                             state["inv_sl"] = round(entry + START_DIST, 2)
                         state["buy_pending"] = None; state["sell_pending"] = None
-                        print(f"THEE IT SCALPER BOT {ptype} ACTIVATED at {entry} - OTHER DIED - FIXED INVISIBLE SL at {state['inv_sl']} - NO BE - NO TRAIL SL - Close target random +{state['close_target']}", flush=True)
+                        print(f"THEE IT SCALPER BOT {ptype} ACTIVATED at {entry} - OTHER ORDER DIED COMPLETELY - BECAME INVISIBLE SL at {state['inv_sl']} - NO TRAILING ORDERS - Close target random +{state['close_target']}", flush=True)
                     else:
                         signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT NEW BATCH WAITING BUY STOP {state.get('buy_price',0)} / SELL STOP {state.get('sell_price',0)} Price {round(mid,2)}", "strength": 50}
 
@@ -317,17 +323,17 @@ while True:
                 if len(poss) == 0:
                     print(f"THEE IT SCALPER BOT BUY closed externally, wait for NEW BATCH", flush=True)
                     trades = []
-                    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close()}
+                    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close(), "be_done": False}
                 else:
                     profit_dist = bid - t["entry"]
-                    # 1) FIXED INVISIBLE SL HIT - inv_sl NEVER MOVES - NO BE - NO TRAIL
+                    # 1) INVISIBLE SL HIT - close by bot, broker never saw SL
                     if bid <= state["inv_sl"]:
-                        print(f"THEE IT SCALPER BOT FIXED INVISIBLE SL HIT BUY at {round(bid,2)} Inv SL {state['inv_sl']} Entry {t['entry']} - Closing, wait NEW BATCH", flush=True)
+                        print(f"THEE IT SCALPER BOT INVISIBLE SL HIT BUY at {round(bid,2)} Inv SL {state['inv_sl']} Entry {t['entry']} - Closing, wait NEW BATCH", flush=True)
                         ok, prof = close_trade(t)
                         if ok:
                             trades = []
-                            state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close()}
-                            signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT FIXED INV SL HIT - Closed - Wait NEW BATCH", "strength": 100}
+                            state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close(), "be_done": False}
+                            signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT INVISIBLE SL HIT - Closed - Wait NEW BATCH", "strength": 100}
                             time.sleep(0.1); continue
                     # 2) RANDOM CLOSE 2-8 PIPS
                     if profit_dist >= state.get("close_target", 0.30):
@@ -335,37 +341,57 @@ while True:
                         ok, prof = close_trade(t)
                         if ok:
                             trades = []
-                            state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close()}
+                            state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close(), "be_done": False}
                             signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT CLOSED RANDOM PROFIT +{round(profit_dist,2)} Profit ${round(prof,2)} - Wait NEW BATCH", "strength": 100}
                             time.sleep(0.1); continue
-                    # NO BE HERE - NO TRAIL SL HERE - inv_sl stays fixed
-                    signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT IN BUY Entry {t['entry']} Price {round(bid,2)} Profit {round(profit_dist,2)} / Target {state.get('close_target',0.30)} Fixed Inv SL {round(state['inv_sl'],2)} - NO BE - NO TRAIL - NO ORDERS", "strength": 80}
+                    # 3) BE INSTANT - invisible SL jumps to Entry+Spread, no giving back
+                    if not state.get("be_done", False) and profit_dist > spread:
+                        be_sl = round(t["entry"] + spread, 2)
+                        if be_sl < bid and be_sl > state["inv_sl"]:
+                            state["inv_sl"] = be_sl; state["be_done"] = True
+                            print(f"THEE IT SCALPER BOT BREAK EVEN INSTANT INVISIBLE SL -> {be_sl} for BUY Entry {t['entry']} - Spread covered", flush=True)
+                    # 4) TRAIL INVISIBLE SL 1.1 pips after 8 pips - still invisible, NO trailing order
+                    if profit_dist >= SL_START_PIPS:
+                        new_sl = round(bid - SL_TRAIL, 2)
+                        if new_sl > state["inv_sl"]:
+                            state["inv_sl"] = new_sl
+                            print(f"THEE IT SCALPER BOT TRAIL INVISIBLE SL -> {new_sl} Price {round(bid,2)} - 1.1 pips behind, NO ORDER", flush=True)
+                    signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT IN BUY Entry {t['entry']} Price {round(bid,2)} Profit {round(profit_dist,2)} / Target {state.get('close_target',0.30)} Inv SL {round(state['inv_sl'],2)} BE {'ON' if state.get('be_done') else 'OFF'} - NO ORDERS - Wait for close then NEW BATCH", "strength": 80}
 
             elif state["mode"] == "IN_SELL":
                 t = state["trade"]
                 if len(poss) == 0:
                     print(f"THEE IT SCALPER BOT SELL closed externally, wait for NEW BATCH", flush=True)
                     trades = []
-                    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close()}
+                    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close(), "be_done": False}
                 else:
                     profit_dist = t["entry"] - ask
                     if ask >= state["inv_sl"]:
-                        print(f"THEE IT SCALPER BOT FIXED INVISIBLE SL HIT SELL at {round(ask,2)} Inv SL {state['inv_sl']} Entry {t['entry']} - Closing, wait NEW BATCH", flush=True)
+                        print(f"THEE IT SCALPER BOT INVISIBLE SL HIT SELL at {round(ask,2)} Inv SL {state['inv_sl']} Entry {t['entry']} - Closing, wait NEW BATCH", flush=True)
                         ok, prof = close_trade(t)
                         if ok:
                             trades = []
-                            state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close()}
-                            signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT FIXED INV SL HIT - Closed - Wait NEW BATCH", "strength": 100}
+                            state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close(), "be_done": False}
+                            signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT INVISIBLE SL HIT - Closed - Wait NEW BATCH", "strength": 100}
                             time.sleep(0.1); continue
                     if profit_dist >= state.get("close_target", 0.30):
                         print(f"THEE IT SCALPER BOT CLOSE RANDOM SELL +{round(profit_dist,2)} target was {state.get('close_target',0.30)} at {round(ask,2)} Entry {t['entry']} - Wait NEW BATCH", flush=True)
                         ok, prof = close_trade(t)
                         if ok:
                             trades = []
-                            state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close()}
+                            state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "inv_sl": 0, "close_target": pick_random_close(), "be_done": False}
                             signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT CLOSED RANDOM PROFIT +{round(profit_dist,2)} Profit ${round(prof,2)} - Wait NEW BATCH", "strength": 100}
                             time.sleep(0.1); continue
-                    # NO BE HERE - NO TRAIL SL HERE - inv_sl stays fixed
-                    signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT IN SELL Entry {t['entry']} Price {round(ask,2)} Profit {round(profit_dist,2)} / Target {state.get('close_target',0.30)} Fixed Inv SL {round(state['inv_sl'],2)} - NO BE - NO TRAIL - NO ORDERS", "strength": 80}
+                    if not state.get("be_done", False) and profit_dist > spread:
+                        be_sl = round(t["entry"] - spread, 2)
+                        if be_sl > ask and be_sl < state["inv_sl"]:
+                            state["inv_sl"] = be_sl; state["be_done"] = True
+                            print(f"THEE IT SCALPER BOT BREAK EVEN INSTANT INVISIBLE SL -> {be_sl} for SELL Entry {t['entry']} - Spread covered", flush=True)
+                    if profit_dist >= SL_START_PIPS:
+                        new_sl = round(ask + SL_TRAIL, 2)
+                        if new_sl < state["inv_sl"]:
+                            state["inv_sl"] = new_sl
+                            print(f"THEE IT SCALPER BOT TRAIL INVISIBLE SL -> {new_sl} Price {round(ask,2)} - 1.1 pips behind, NO ORDER", flush=True)
+                    signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT IN SELL Entry {t['entry']} Price {round(ask,2)} Profit {round(profit_dist,2)} / Target {state.get('close_target',0.30)} Inv SL {round(state['inv_sl'],2)} BE {'ON' if state.get('be_done') else 'OFF'} - NO ORDERS - Wait for close then NEW BATCH", "strength": 80}
         time.sleep(0.05)
     except Exception as e: print(f"THEE IT SCALPER BOT Retry {e}", flush=True); time.sleep(0.05)
