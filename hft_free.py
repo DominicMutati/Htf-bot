@@ -2,7 +2,7 @@ import time, threading, os
 from flask import Flask, jsonify, request
 app = Flask(__name__)
 
-# THEE IT - PHYSICAL - ONLY 1 TRADE - TRAIL ONLY IF IN PROFIT - START 0.30 TRAIL 0.30 = 3 PIPS = 30 POINTS - LOT 0.02
+# THEE IT SCALPER BOT - PHYSICAL - ONLY 1 TRADE - TRAIL STOP ORDER 0.30 + TRAIL SL 1.5 PIPS AFTER 8 PIPS PROFIT - LOT 0.02
 ALL_SYMBOLS = {
     "GOLD": {"names": ["XAUUSD", "GOLD", "XAU"]},
     "BTC": {"names": ["BTCUSD", "BTC"]},
@@ -15,10 +15,12 @@ balance = 0.0; wins = 0; losses = 0; total = 0.0; trades = []
 daily_pnl = 0.0; daily_trades = 0
 
 LOT = 0.02
-GAP = 0.30  # 3 pips = 30 points - broker allows 0.30
-START_DIST = 0.30  # when trade opens, opposite stop 0.30 behind, stays there until profit
-TRAIL_DIST = 0.30  # trail 0.30 behind, ONLY if in profit
-state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0}
+GAP = 0.30  # 3 pips = 30 points - WAITING pendings
+START_DIST = 0.30  # opp stop order starts 0.30 behind
+TRAIL_DIST = 0.30  # opp stop order trails 0.30 behind, only if in profit
+SL_START_PIPS = 0.80  # 8 pips profit - SL starts here
+SL_TRAIL = 0.15  # 1.5 pips - SL is 1.5 pips behind price
+state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0, "cur_sl": 0}
 signals = {"CURRENT": {"signal": "WAIT", "strength": 0}}
 last_fail_ms = 0
 
@@ -30,8 +32,8 @@ try:
         if info:
             CONFIG["login"] = info.login; CONFIG["server"] = info.server; CONFIG["broker"] = info.server
             CONFIG["account_mode"] = "DEMO" if info.trade_mode == 0 else "REAL"; balance = float(info.balance)
-            print(f"MT5 CONNECTED {info.login} {info.server}", flush=True)
-except Exception as e: print(f"MT5 {e}", flush=True); MT5 = None
+            print(f"THEE IT SCALPER BOT MT5 CONNECTED {info.login} {info.server}", flush=True)
+except Exception as e: print(f"THEE IT SCALPER BOT MT5 {e}", flush=True); MT5 = None
 
 def find_broker_symbol(want):
     if not MT5: return ALL_SYMBOLS[want]["names"][0]
@@ -43,7 +45,7 @@ def find_broker_symbol(want):
             for name in all_syms:
                 if name.startswith(base):
                     MT5.symbol_select(name, True); return name
-    except Exception as e: print(f"find symbol {e}", flush=True)
+    except Exception as e: print(f"THEE IT SCALPER BOT find symbol {e}", flush=True)
     return ALL_SYMBOLS[want]["names"][0]
 
 CONFIG["active_symbol"] = find_broker_symbol(CONFIG["selected"])
@@ -80,7 +82,7 @@ def close_trade(t):
         if tick is None: return False, 0
         otype = MT5.ORDER_TYPE_SELL if t["type"] == "BUY" else MT5.ORDER_TYPE_BUY
         cprice = tick.bid if t["type"] == "BUY" else tick.ask
-        req = {"action": MT5.TRADE_ACTION_DEAL, "symbol": t["symbol"], "volume": float(t["lot"]), "type": otype, "position": int(t["ticket"]), "price": cprice, "deviation": 30, "magic": 20261229, "comment": "THEE IT", "type_time": MT5.ORDER_TIME_GTC, "type_filling": get_filling_mode(t["symbol"])}
+        req = {"action": MT5.TRADE_ACTION_DEAL, "symbol": t["symbol"], "volume": float(t["lot"]), "type": otype, "position": int(t["ticket"]), "price": cprice, "deviation": 30, "magic": 20261229, "comment": "THEE IT SCALPER BOT", "type_time": MT5.ORDER_TIME_GTC, "type_filling": get_filling_mode(t["symbol"])}
         res = MT5.order_send(req)
         if res and res.retcode == MT5.TRADE_RETCODE_DONE:
             try:
@@ -90,42 +92,65 @@ def close_trade(t):
             if profit >= 0: wins += 1
             else: losses += 1
             total += profit; daily_pnl += profit
-            print(f"THEE IT CLOSED {t['type']} Entry {t['entry']} Profit={round(profit,2)}", flush=True)
+            print(f"THEE IT SCALPER BOT CLOSED {t['type']} Entry {t['entry']} Profit={round(profit,2)}", flush=True)
             return True, profit
         else:
             err = MT5.last_error() if MT5 else "no MT5"
-            print(f"THEE IT CLOSE FAILED Retcode {res.retcode if res else 'NO RES'} Comment {res.comment if res else ''} LastError {err}", flush=True)
+            print(f"THEE IT SCALPER BOT CLOSE FAILED Retcode {res.retcode if res else 'NO RES'} Comment {res.comment if res else ''} LastError {err}", flush=True)
         return False, 0
-    except Exception as e: print(f"THEE IT close err {e}", flush=True); return False, 0
+    except Exception as e: print(f"THEE IT SCALPER BOT close err {e}", flush=True); return False, 0
+def update_sl(t, new_sl):
+    # TRAILING SL - only move in profit direction, only if moved at least 0.01
+    try:
+        if MT5 is None: return False
+        if new_sl == 0: return False
+        if state.get("cur_sl", 0) != 0:
+            if t["type"] == "BUY" and new_sl <= state["cur_sl"]: return False
+            if t["type"] == "SELL" and new_sl >= state["cur_sl"]: return False
+            if abs(new_sl - state["cur_sl"]) < 0.01: return False
+        # Get current TP from position, keep it (0 if none)
+        poss = MT5.positions_get(ticket=int(t["ticket"]))
+        tp = float(poss[0].tp) if poss and len(poss) > 0 else 0
+        req = {"action": MT5.TRADE_ACTION_SLTP, "symbol": t["symbol"], "position": int(t["ticket"]), "sl": float(round(new_sl, 2)), "tp": float(tp), "magic": 20261229, "comment": "THEE IT SCALPER BOT", "type_time": MT5.ORDER_TIME_GTC, "type_filling": get_filling_mode(t["symbol"])}
+        res = MT5.order_send(req)
+        if res and res.retcode == MT5.TRADE_RETCODE_DONE:
+            state["cur_sl"] = float(round(new_sl, 2))
+            print(f"THEE IT SCALPER BOT TRAIL SL -> {round(new_sl,2)} for {t['type']} Entry {t['entry']}", flush=True)
+            return True
+        else:
+            err = MT5.last_error() if MT5 else "no MT5"
+            print(f"THEE IT SCALPER BOT SL FAILED to {round(new_sl,2)} Retcode {res.retcode if res else 'NO RES'} Comment {res.comment if res else ''} LastError {err}", flush=True)
+            return False
+    except Exception as e: print(f"THEE IT SCALPER BOT sl err {e}", flush=True); return False
 def open_market(sym, signal, lot):
     try:
         bid2, ask2 = get_tick(sym)
         otype = MT5.ORDER_TYPE_BUY if signal == "BUY" else MT5.ORDER_TYPE_SELL
         price = ask2 if signal == "BUY" else bid2
-        req = {"action": MT5.TRADE_ACTION_DEAL, "symbol": sym, "volume": float(lot), "type": otype, "price": price, "sl": 0, "tp": 0, "deviation": 30, "magic": 20261229, "comment": "THEE IT", "type_time": MT5.ORDER_TIME_GTC, "type_filling": get_filling_mode(sym)}
+        req = {"action": MT5.TRADE_ACTION_DEAL, "symbol": sym, "volume": float(lot), "type": otype, "price": price, "deviation": 30, "magic": 20261229, "comment": "THEE IT SCALPER BOT", "type_time": MT5.ORDER_TIME_GTC, "type_filling": get_filling_mode(sym)}
         res = MT5.order_send(req)
         if res and res.retcode == MT5.TRADE_RETCODE_DONE:
             poss = MT5.positions_get(symbol=sym)
             ticket = poss[-1].ticket if poss else res.order
-            print(f"THEE IT >>> {signal} Lot {lot} at {price}", flush=True)
+            print(f"THEE IT SCALPER BOT {signal} Lot {lot} at {price}", flush=True)
             return ticket, price
         else:
             err = MT5.last_error() if MT5 else "no MT5"
-            print(f"THEE IT OPEN FAILED {signal} Retcode {res.retcode if res else 'NO RES'} Comment {res.comment if res else ''} LastError {err}", flush=True)
-    except Exception as e: print(f"THEE IT market {e}", flush=True)
+            print(f"THEE IT SCALPER BOT OPEN FAILED {signal} Retcode {res.retcode if res else 'NO RES'} Comment {res.comment if res else ''} LastError {err}", flush=True)
+    except Exception as e: print(f"THEE IT SCALPER BOT market {e}", flush=True)
     return None, 0
 def place_pending(sym, kind, price, lot):
     try:
         otype = MT5.ORDER_TYPE_BUY_STOP if kind == "BUY STOP" else MT5.ORDER_TYPE_SELL_STOP
-        req = {"action": MT5.TRADE_ACTION_PENDING, "symbol": sym, "volume": float(lot), "type": otype, "price": float(price), "sl": 0, "tp": 0, "deviation": 30, "magic": 20261229, "comment": "THEE IT", "type_time": MT5.ORDER_TIME_GTC, "type_filling": get_filling_mode(sym)}
+        req = {"action": MT5.TRADE_ACTION_PENDING, "symbol": sym, "volume": float(lot), "type": otype, "price": float(price), "deviation": 30, "magic": 20261229, "comment": "THEE IT SCALPER BOT", "type_time": MT5.ORDER_TIME_GTC, "type_filling": get_filling_mode(sym)}
         res = MT5.order_send(req)
         if res and res.retcode == MT5.TRADE_RETCODE_DONE:
-            print(f"THEE IT PHYSICAL {kind} Lot {lot} at {round(price,2)} - VISIBLE ON MT5", flush=True)
+            print(f"THEE IT SCALPER BOT {kind} Lot {lot} at {round(price,2)} - VISIBLE ON MT5", flush=True)
             return res.order
         else:
             err = MT5.last_error() if MT5 else "no MT5"
-            print(f"THEE IT PENDING FAILED {kind} at {round(price,2)} Retcode {res.retcode if res else 'NO RES'} Comment {res.comment if res else ''} LastError {err}", flush=True)
-    except Exception as e: print(f"THEE IT pending {e}", flush=True)
+            print(f"THEE IT SCALPER BOT PENDING FAILED {kind} at {round(price,2)} Retcode {res.retcode if res else 'NO RES'} Comment {res.comment if res else ''} LastError {err}", flush=True)
+    except Exception as e: print(f"THEE IT SCALPER BOT pending {e}", flush=True)
     return None
 def delete_pending(order_ticket):
     try:
@@ -133,7 +158,7 @@ def delete_pending(order_ticket):
         if MT5:
             res = MT5.order_send({"action": MT5.TRADE_ACTION_REMOVE, "order": int(order_ticket)})
             if res and res.retcode == MT5.TRADE_RETCODE_DONE:
-                print(f"THEE IT DELETED PENDING {order_ticket}", flush=True)
+                print(f"THEE IT SCALPER BOT DELETED PENDING {order_ticket}", flush=True)
     except: pass
 def delete_all_pendings(sym):
     try:
@@ -145,8 +170,8 @@ def delete_all_pendings(sym):
 @app.route('/')
 def home():
     return f"""<html><head><meta name='viewport' content='width=device-width, initial-scale=1'></head><body style='background:#0a0a12;color:white;text-align:center;font-family:Arial;padding:15px;margin:0'>
-<h1 style='color:#00ff88;margin:5px'>THEE IT - PHYSICAL - ONLY 1 TRADE - 3 PIPS</h1>
-<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | Start 0.30 Trail 0.30 - Trail ONLY If In Profit | PHYSICAL | NO Kill</div>
+<h1 style='color:#00ff88;margin:5px'>THEE IT SCALPER BOT</h1>
+<div style='font-size:12px;color:#aaa'>Broker: {CONFIG['broker']} | {CONFIG['account_mode']} | Opp Order 0.30 Trail | SL Starts 8 Pips, Trails 1.5 Pips | PHYSICAL | NO Kill</div>
 <div style='font-size:16px;margin:8px'>Trading: <b id='sel' style='color:#00ff88'>{CONFIG['selected']} ({CONFIG['active_symbol']})</b> | Lot: <b id='lotShow' style='color:#FFD700'>{LOT}</b></div>
 <div style='font-size:18px;margin:8px'>Balance: $<span id='b'>0</span> | Profit: $<span id='p'>0</span> | Daily: $<span id='d'>0</span></div>
 <div style='font-size:14px'>Wins: <span id='w'>0</span> Losses: <span id='l'>0</span> Trades Today: <span id='dt'>0</span></div>
@@ -205,7 +230,7 @@ def stop(): CONFIG["running"] = False; return "STOPPED"
 def toggle():
     global trades, state, last_fail_ms
     CONFIG["running"] = not CONFIG["running"]
-    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0}
+    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0, "cur_sl": 0}
     last_fail_ms = 0
     if not CONFIG["running"]:
         try:
@@ -218,7 +243,7 @@ def toggle():
                 delete_all_pendings(CONFIG["active_symbol"])
                 trades = []
         except: pass
-    print(f"THEE IT TOGGLE running={CONFIG['running']}", flush=True)
+    print(f"THEE IT SCALPER BOT TOGGLE running={CONFIG['running']}", flush=True)
     return "RUNNING" if CONFIG["running"] else "STOPPED"
 @app.route('/set_symbol')
 def set_symbol():
@@ -229,8 +254,8 @@ def set_symbol():
         except: pass
         CONFIG["selected"] = sym
         CONFIG["active_symbol"] = find_broker_symbol(sym)
-        state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0}
-        print(f"THEE IT SWITCHED TO {sym} -> {CONFIG['active_symbol']}", flush=True)
+        state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0, "cur_sl": 0}
+        print(f"THEE IT SCALPER BOT SWITCHED TO {sym} -> {CONFIG['active_symbol']}", flush=True)
     return jsonify({**CONFIG, "lot": LOT})
 @app.route('/set_lot')
 def set_lot():
@@ -239,13 +264,13 @@ def set_lot():
         v = float(request.args.get("lot", LOT))
         if 0.01 <= v <= 5.0:
             LOT = round(v, 2)
-            print(f"THEE IT LOT CHANGED TO {LOT}", flush=True)
+            print(f"THEE IT SCALPER BOT LOT CHANGED TO {LOT}", flush=True)
     except: pass
     return jsonify({"lot": LOT, **CONFIG})
 
 PORT = int(os.environ.get("PORT", 10000))
 threading.Thread(target=lambda: app.run(host="0.0.0.0", port=PORT), daemon=True).start()
-print(f"THEE IT PHYSICAL ONLY 1 TRADE TRAIL ONLY IF PROFIT START 0.30 TRAIL 0.30 LOT {LOT} - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
+print(f"THEE IT SCALPER BOT ONLY 1 TRADE OPP 0.30 SL START 8 PIPS TRAIL 1.5 PIPS LOT {LOT} - {CONFIG['selected']} {CONFIG['active_symbol']}", flush=True)
 
 while True:
     try:
@@ -267,14 +292,14 @@ while True:
 
         if CONFIG["running"]:
             if now_ms - last_fail_ms < 2000 and state["mode"] == "WAITING":
-                signals["CURRENT"] = {"signal": f"THEE IT WAIT 2s after fail - Lot {LOT}", "strength": 0}
+                signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT WAIT 2s after fail - Lot {LOT}", "strength": 0}
                 time.sleep(0.1); continue
 
             if state["mode"] == "WAITING":
                 if len(pendings) == 0 and len(trades) == 0:
                     buy_price = round(mid + GAP, 2)
                     sell_price = round(mid - GAP, 2)
-                    print(f"THEE IT PHYSICAL WAITING Placing BUY STOP {buy_price} / SELL STOP {sell_price} Price {round(mid,2)} Gap 0.30 Lot {LOT}", flush=True)
+                    print(f"THEE IT SCALPER BOT WAITING Placing BUY STOP {buy_price} / SELL STOP {sell_price} Price {round(mid,2)} Gap 0.30 Lot {LOT}", flush=True)
                     bp = place_pending(sym, "BUY STOP", buy_price, LOT)
                     if bp is None:
                         last_fail_ms = now_ms
@@ -287,16 +312,17 @@ while True:
                         time.sleep(0.1); continue
                     state["buy_pending"] = bp; state["sell_pending"] = sp
                     state["buy_price"] = buy_price; state["sell_price"] = sell_price
-                    signals["CURRENT"] = {"signal": f"THEE IT PHYSICAL WAITING BUY STOP {buy_price} / SELL STOP {sell_price} - VISIBLE ON MT5 Gap 0.30", "strength": 50}
+                    signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT WAITING BUY STOP {buy_price} / SELL STOP {sell_price} - VISIBLE ON MT5 Gap 0.30", "strength": 50}
                 else:
                     if len(trades) == 0 and len(poss) >= 1:
                         p = poss[0]
                         ptype = "BUY" if p.type == 0 else "SELL"
                         entry = float(p.price_open)
-                        print(f"THEE IT PHYSICAL {ptype} STOP TRIGGERED by broker at {entry}", flush=True)
+                        print(f"THEE IT SCALPER BOT {ptype} STOP TRIGGERED by broker at {entry}", flush=True)
                         delete_all_pendings(sym)
                         t = {"type": ptype, "entry": entry, "symbol": sym, "lot": float(p.volume), "ticket": int(p.ticket), "time": now_ms}
                         trades = [t]; daily_trades += 1
+                        state["cur_sl"] = 0
                         if ptype == "BUY":
                             state["mode"] = "IN_BUY"; state["trade"] = t; state["opp_price"] = round(entry - START_DIST, 2)
                             op = place_pending(sym, "SELL STOP", state["opp_price"], LOT)
@@ -310,9 +336,9 @@ while True:
                                 last_fail_ms = now_ms
                             state["opp_pending"] = op
                         state["buy_pending"] = None; state["sell_pending"] = None
-                        print(f"THEE IT IN {ptype} - Opposite PHYSICAL STOP behind at {state['opp_price']} START 0.30 - STAYS until profit", flush=True)
+                        print(f"THEE IT SCALPER BOT IN {ptype} - Opp STOP at {state['opp_price']} START 0.30 - SL starts at 8 pips profit", flush=True)
                     else:
-                        signals["CURRENT"] = {"signal": f"THEE IT PHYSICAL WAITING BUY STOP {state.get('buy_price',0)} / SELL STOP {state.get('sell_price',0)} Price {round(mid,2)} - Broker will trigger one", "strength": 50}
+                        signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT WAITING BUY STOP {state.get('buy_price',0)} / SELL STOP {state.get('sell_price',0)} Price {round(mid,2)} - Broker will trigger one", "strength": 50}
 
             elif state["mode"] == "IN_BUY":
                 t = state["trade"]
@@ -320,23 +346,23 @@ while True:
                     sell_pos = [p for p in poss if p.type == 1]
                     buy_pos = [p for p in poss if p.type == 0]
                     if sell_pos:
-                        print(f"THEE IT PHYSICAL OPPOSITE SELL STOP HIT - FLIP TO SELL", flush=True)
+                        print(f"THEE IT SCALPER BOT OPPOSITE SELL STOP HIT - FLIP TO SELL", flush=True)
                         if buy_pos:
                             close_trade(t)
                         sp = sell_pos[0]
                         t2 = {"type": "SELL", "entry": float(sp.price_open), "symbol": sym, "lot": float(sp.volume), "ticket": int(sp.ticket), "time": now_ms}
                         trades = [t2]; daily_trades += 1
-                        state["mode"] = "IN_SELL"; state["trade"] = t2; state["opp_price"] = round(float(sp.price_open) + START_DIST, 2)
+                        state["mode"] = "IN_SELL"; state["trade"] = t2; state["opp_price"] = round(float(sp.price_open) + START_DIST, 2); state["cur_sl"] = 0
                         op = place_pending(sym, "BUY STOP", state["opp_price"], LOT)
                         state["opp_pending"] = op
-                        print(f"THEE IT FLIPPED TO SELL at {t2['entry']} - BUY STOP behind at {state['opp_price']} - STAYS until profit", flush=True)
+                        print(f"THEE IT SCALPER BOT FLIPPED TO SELL at {t2['entry']} - BUY STOP behind at {state['opp_price']}", flush=True)
                 elif len(poss) == 0:
-                    print(f"THEE IT BUY closed, back to WAITING", flush=True)
+                    print(f"THEE IT SCALPER BOT BUY closed, back to WAITING", flush=True)
                     delete_all_pendings(sym)
                     trades = []
-                    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0}
+                    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0, "cur_sl": 0}
                 else:
-                    # FIX: TRAIL ONLY IF IN PROFIT - if bid <= entry, let it stay, don't move
+                    # 1) TRAIL STOP ORDER - only if in profit, 0.30 behind - STILL TRAILS
                     in_profit = bid > t["entry"]
                     if in_profit:
                         new_opp = round(bid - TRAIL_DIST, 2)
@@ -348,11 +374,17 @@ while True:
                                 last_fail_ms = now_ms
                             else:
                                 state["opp_pending"] = op; state["opp_price"] = new_opp
-                                print(f"THEE IT IN PROFIT - TRAIL SELL STOP up -> {new_opp} Price {round(bid,2)} - 0.30 behind", flush=True)
-                        signals["CURRENT"] = {"signal": f"THEE IT IN BUY IN PROFIT Lot {LOT} Entry {t['entry']} Price {round(bid,2)} Opp SELL STOP {round(state['opp_price'],2)} trailing 0.30", "strength": 90}
+                                print(f"THEE IT SCALPER BOT IN PROFIT - TRAIL SELL STOP up -> {new_opp} Price {round(bid,2)} - 0.30 behind", flush=True)
+                    # 2) TRAILING SL - starts ONLY at 8 pips profit, trails 1.5 pips behind
+                    profit_dist = bid - t["entry"]
+                    if profit_dist >= SL_START_PIPS:
+                        new_sl = round(bid - SL_TRAIL, 2)
+                        update_sl(t, new_sl)
+                        signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT IN BUY PROFIT {round(profit_dist,2)} SL {round(state.get('cur_sl',0),2)} trails 1.5 pips | Opp SELL STOP {round(state['opp_price'],2)} trails 0.30", "strength": 90}
+                    elif in_profit:
+                        signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT IN BUY PROFIT {round(profit_dist,2)} SL not yet - starts at 8 pips | Opp SELL STOP {round(state['opp_price'],2)} trails 0.30", "strength": 70}
                     else:
-                        # NOT in profit - let it stay there
-                        signals["CURRENT"] = {"signal": f"THEE IT IN BUY NOT YET PROFIT Lot {LOT} Entry {t['entry']} Price {round(bid,2)} Opp SELL STOP {round(state['opp_price'],2)} STAYS - no trail yet", "strength": 70}
+                        signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT IN BUY NOT YET PROFIT Lot {LOT} Entry {t['entry']} Price {round(bid,2)} Opp SELL STOP {round(state['opp_price'],2)} STAYS", "strength": 70}
 
             elif state["mode"] == "IN_SELL":
                 t = state["trade"]
@@ -360,23 +392,22 @@ while True:
                     buy_pos = [p for p in poss if p.type == 0]
                     sell_pos = [p for p in poss if p.type == 1]
                     if buy_pos:
-                        print(f"THEE IT PHYSICAL OPPOSITE BUY STOP HIT - FLIP TO BUY", flush=True)
+                        print(f"THEE IT SCALPER BOT OPPOSITE BUY STOP HIT - FLIP TO BUY", flush=True)
                         if sell_pos:
                             close_trade(t)
                         bp = buy_pos[0]
                         t2 = {"type": "BUY", "entry": float(bp.price_open), "symbol": sym, "lot": float(bp.volume), "ticket": int(bp.ticket), "time": now_ms}
                         trades = [t2]; daily_trades += 1
-                        state["mode"] = "IN_BUY"; state["trade"] = t2; state["opp_price"] = round(float(bp.price_open) - START_DIST, 2)
+                        state["mode"] = "IN_BUY"; state["trade"] = t2; state["opp_price"] = round(float(bp.price_open) - START_DIST, 2); state["cur_sl"] = 0
                         op = place_pending(sym, "SELL STOP", state["opp_price"], LOT)
                         state["opp_pending"] = op
-                        print(f"THEE IT FLIPPED TO BUY at {t2['entry']} - SELL STOP behind at {state['opp_price']} - STAYS until profit", flush=True)
+                        print(f"THEE IT SCALPER BOT FLIPPED TO BUY at {t2['entry']} - SELL STOP behind at {state['opp_price']}", flush=True)
                 elif len(poss) == 0:
-                    print(f"THEE IT SELL closed, back to WAITING", flush=True)
+                    print(f"THEE IT SCALPER BOT SELL closed, back to WAITING", flush=True)
                     delete_all_pendings(sym)
                     trades = []
-                    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0}
+                    state = {"mode": "WAITING", "buy_pending": None, "sell_pending": None, "trade": None, "opp_pending": None, "opp_price": 0, "cur_sl": 0}
                 else:
-                    # FIX: TRAIL ONLY IF IN PROFIT - if ask >= entry, let it stay
                     in_profit = ask < t["entry"]
                     if in_profit:
                         new_opp = round(ask + TRAIL_DIST, 2)
@@ -388,9 +419,15 @@ while True:
                                 last_fail_ms = now_ms
                             else:
                                 state["opp_pending"] = op; state["opp_price"] = new_opp
-                                print(f"THEE IT IN PROFIT - TRAIL BUY STOP down -> {new_opp} Price {round(ask,2)} - 0.30 behind", flush=True)
-                        signals["CURRENT"] = {"signal": f"THEE IT IN SELL IN PROFIT Lot {LOT} Entry {t['entry']} Price {round(ask,2)} Opp BUY STOP {round(state['opp_price'],2)} trailing 0.30", "strength": 90}
+                                print(f"THEE IT SCALPER BOT IN PROFIT - TRAIL BUY STOP down -> {new_opp} Price {round(ask,2)} - 0.30 behind", flush=True)
+                    profit_dist = t["entry"] - ask
+                    if profit_dist >= SL_START_PIPS:
+                        new_sl = round(ask + SL_TRAIL, 2)
+                        update_sl(t, new_sl)
+                        signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT IN SELL PROFIT {round(profit_dist,2)} SL {round(state.get('cur_sl',0),2)} trails 1.5 pips | Opp BUY STOP {round(state['opp_price'],2)} trails 0.30", "strength": 90}
+                    elif in_profit:
+                        signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT IN SELL PROFIT {round(profit_dist,2)} SL not yet - starts at 8 pips | Opp BUY STOP {round(state['opp_price'],2)} trails 0.30", "strength": 70}
                     else:
-                        signals["CURRENT"] = {"signal": f"THEE IT IN SELL NOT YET PROFIT Lot {LOT} Entry {t['entry']} Price {round(ask,2)} Opp BUY STOP {round(state['opp_price'],2)} STAYS - no trail yet", "strength": 70}
+                        signals["CURRENT"] = {"signal": f"THEE IT SCALPER BOT IN SELL NOT YET PROFIT Lot {LOT} Entry {t['entry']} Price {round(ask,2)} Opp BUY STOP {round(state['opp_price'],2)} STAYS", "strength": 70}
         time.sleep(0.05)
-    except Exception as e: print(f"THEE IT Retry {e}", flush=True); time.sleep(0.05)
+    except Exception as e: print(f"THEE IT SCALPER BOT Retry {e}", flush=True); time.sleep(0.05)
